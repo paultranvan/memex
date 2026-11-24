@@ -35,6 +35,13 @@ def scan(root: Path) -> dict[str, str]:
     return result
 
 
+def _digest(path: Path) -> str:
+    try:
+        return sha256_file(path)
+    except OSError:
+        return ""
+
+
 class Vault:
     def __init__(self, config: Config, wiki_dir: Path):
         self.dir: Optional[Path] = config.vault_dir
@@ -48,6 +55,19 @@ class Vault:
     def _manifest(self) -> Optional[dict[str, str]]:
         data = read_json(self.manifest_path, None)
         return data if isinstance(data, dict) else None
+
+    def snapshot(self) -> Optional[bytes]:
+        try:
+            return self.manifest_path.read_bytes()
+        except OSError:
+            return None
+
+    def rewind(self, manifest: Optional[bytes]) -> None:
+        """Back to the manifest of before an import that could not be kept."""
+        if manifest is None:
+            self.manifest_path.unlink(missing_ok=True)
+        else:
+            atomic_write(self.manifest_path, manifest)
 
     def import_changes(self) -> list[str]:
         """Vault → wiki. Returns the paths changed in the repository (for the caller to commit)."""
@@ -68,6 +88,9 @@ class Vault:
             return changed
         for relative, digest in vault_now.items():
             if relative in MANAGED_FILES or manifest.get(relative) == digest:
+                continue
+            if _digest(self.wiki / relative) == digest:
+                manifest[relative] = digest      # already in the wiki: it came here by the vault's own synchronisation
                 continue
             if self._copy(self.dir / relative, self.wiki / relative):
                 changed.append(relative)

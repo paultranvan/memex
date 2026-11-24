@@ -72,7 +72,7 @@ class Sandbox(unittest.TestCase):
             "MEMEX_VAULT_DIR": str(self.vault), "MEMEX_TZ": "UTC", "MEMEX_WEAVER_MIN_PAGES": "1",
             "MEMEX_AGENT_EXTRACT_CMD": FAKE, "MEMEX_AGENT_READ_CMD": FAKE, "MEMEX_AGENT_EDIT_CMD": FAKE,
             "MEMEX_MIN_USER_CHARS": "20", "MEMEX_BACKUP_PULL": "0", "MEMEX_SANDBOX": "none",
-            "MEMEX_AUTHORIZED_KEYS": str(self.root / "authorized_keys"),
+            "MEMEX_AUTHORIZED_KEYS": str(self.root / "authorized_keys"), "MEMEX_STORE_KEY_FILE": str(self.root / "store.key"),
         }
         values.update(self.overrides)
         self.env_file = self.root / "memex.env"

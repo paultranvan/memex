@@ -909,7 +909,7 @@ class ServerState(Sandbox):
         status = Server(self.config).status()
         self.assertEqual(list(status), [
             "wiki", "pending", "processed", "failures", "quarantined", "pending_review", "links_due", "agent",
-            "agent_unavailable", "sandbox", "vault"])
+            "agent_unavailable", "sandbox", "vault", "common_store"])
         self.assertEqual(status["links_due"], [])
         self.assertTrue(status["wiki"].startswith("0 pages, 0 folders, 0 decisions; 0 problem(s)"))
         self.assertEqual([status[key] for key in ("pending", "processed", "failures", "quarantined", "pending_review")], [0, 0, {}, 0, []])

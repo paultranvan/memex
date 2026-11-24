@@ -61,6 +61,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bin", default="", help="path of the memex command to write into the hooks")
     p.add_argument("--only", choices=["claude", "codex"], default="")
 
+    sub.add_parser("outbox", help="entry point of the trusted machines' key, on a machine that is not trusted")
+    p = sub.add_parser("store", help="the common store, for several trusted machines on the same wiki")
+    p.add_argument("action", choices=["new-key", "check", "repair"])
+
     sub.add_parser("status", help="status of this machine")
     sub.add_parser("doctor", help="check the installation on this machine")
 
@@ -88,6 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--since", default="", help="7d, 12h, or a date (YYYY-MM-DD)")
     p.add_argument("--json", action="store_true")
     p.add_argument("--verify", action="store_true", help="check that no line was changed or removed")
+    p.add_argument("--all", action="store_true", help="also the logs of the other trusted machines")
     ssub.add_parser("backup", help="create a backup")
     p = ssub.add_parser("restore-backup", help="rebuild the server from a backup")
     p.add_argument("file")
@@ -174,6 +179,16 @@ def cmd_doctor(config: Config) -> int:
 
 # ── server ────────────────────────────────────────────────────────────────
 def cmd_server(config: Config, args: argparse.Namespace) -> int:
+    from .store import StoreError
+
+    try:
+        return _cmd_server(config, args)
+    except StoreError as exc:
+        print(f"memex: {exc}", file=sys.stderr)
+        return 1
+
+
+def _cmd_server(config: Config, args: argparse.Namespace) -> int:
     from . import serverops
     from .lint import lint_wiki, summary
     from .pipeline import Server
@@ -190,9 +205,16 @@ def cmd_server(config: Config, args: argparse.Namespace) -> int:
         from .util import file_lock
 
         with file_lock(server.lock_path, wait=True):
-            server.sync_in()
-            result = server.run_weaver(force=args.force)
-            server.sync_out()
+            blocked = server.begin()
+            if blocked:
+                print(f"Not now: {blocked}.")
+                return 0
+            try:
+                server.sync_in()
+                result = server.run_weaver(force=args.force)
+                server.sync_out()
+            finally:
+                server.end()
         print(result or "Nothing to link.")
         return 0
     if command == "curate":
@@ -261,8 +283,51 @@ def cmd_server(config: Config, args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_store(config: Config, args: argparse.Namespace) -> int:
+    from .pipeline import Server
+    from .sealed import new_key
+    from .store import StoreError
+    from .util import file_lock
+
+    if args.action == "new-key":
+        target = config.path_value("MEMEX_STORE_KEY_FILE")
+        if target.exists():
+            print(f"{target} exists already: the other machines need the same key, copy it instead of making a new one.", file=sys.stderr)
+            return 1
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "x", opener=lambda path, flags: __import__("os").open(path, flags, 0o600)) as handle:
+            handle.write(new_key() + "\n")
+        print(f"Key written to {target}. Give the same file to your other trusted machines, and to no other.")
+        return 0
+    server = Server(config)
+    if not server.store.enabled:
+        print("No common store: MEMEX_STORE is empty.", file=sys.stderr)
+        return 2
+    try:
+        if args.action == "check":
+            print(server.store.ping())
+            _blob, doc = server.store._head()
+            print(f"published: version {doc['generation']} by {doc.get('by')} ({doc.get('at')})" if doc else "published: nothing yet")
+            print(f"known here: version {server.store.state().get('generation', 0)}")
+            return 0
+        with file_lock(server.lock_path, wait=True):
+            print(server.store.repair())
+        return 0
+    except StoreError as exc:
+        print(f"memex: {exc}", file=sys.stderr)
+        return 1
+
+
+def _line(text: str):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def cmd_log(server, args: argparse.Namespace) -> int:
-    from .decisions import since
+    from .decisions import merge, since
 
     log = server.decisions
     if args.verify:
@@ -270,8 +335,13 @@ def cmd_log(server, args: argparse.Namespace) -> int:
         print("\n".join(problems) or "intact")
         return 1 if problems else 0
     limit = since(args.since)
+    entries = list(log.entries())
+    if args.all and server.store.enabled:
+        for name, data in server.store.pull_logs().items():
+            if name != server.config.device:
+                entries += [e for e in (_line(x) for x in data.decode("utf-8", "replace").splitlines()) if e]
     items = [
-        d for d in log.decisions()
+        d for d in sorted(merge(iter(entries)), key=lambda d: str(d.get("at", "")))
         if (not args.held or d["action"] == "hold") and (not args.actor or d["actor"] == args.actor)
         and (not limit or str(d.get("at", "")) >= limit)
     ]
@@ -383,6 +453,12 @@ def _main(argv: list[str] | None = None) -> int:
             lines += integrate.codex(config, binary, install)
         print("\n".join(lines))
         return 0
+    if command == "outbox":
+        from . import outbox
+
+        return outbox.main(config)
+    if command == "store":
+        return cmd_store(config, args)
     if command == "status":
         return cmd_status(config)
     if command == "doctor":

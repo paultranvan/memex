@@ -21,6 +21,7 @@ WIKI_FILE = ".memex/wiki.json"
 
 # Front-matter keys that are the same in every language.
 K_TYPE, K_DATE, K_SOURCES, K_ALIASES = "type", "date", "sources", "aliases"
+K_UNTRUSTED = "untrusted"    # kept by the code: the machines that are not trusted and fed this page
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,7 @@ EN = Locale(
         "journal.no_project": "no project",
         "journal.untitled": "untitled session",
         "journal.short": "short session: {title}",
+        "journal.held": "session from `{device}`, waiting for your answer",
         "journal.no_title": "untitled",
         "name.untitled": "untitled",
         # ── assembled into the agents' prompts ──
@@ -195,6 +197,7 @@ FR = Locale(
         "journal.no_project": "hors projet",
         "journal.untitled": "session sans titre",
         "journal.short": "session courte : {title}",
+        "journal.held": "session de `{device}`, en attente de ta réponse",
         "journal.no_title": "sans titre",
         "name.untitled": "sans-titre",
         # ── assembled into the agents' prompts ──

@@ -15,6 +15,7 @@ that it is not proposed again.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Optional
@@ -27,13 +28,16 @@ from .notify import notify
 from .pages import content_pages, folder_of, is_decision_path, load_wiki
 from .pipeline import RESULT_FILE, Server
 from .reviewer import APPLY, Reviewer
-from .util import CommandError, LockBusy, append_line, eprint, file_lock, iso, now, parse_ts, read_json, write_json
+from .store import StoreError
+from .util import CommandError, LockBusy, append_line, eprint, file_lock, iso, now, parse_ts, read_json, sha256_text, write_json
 from .validate import validate
 from .wikirepo import LandConflict
 
 ACTION_KINDS = {"merge", "condense", "fix", "delete", "move", "link"}
 DIAGNOSIS_KINDS = ACTION_KINDS - {"link"}  # a `link` action only comes out of the link check
 LINK_NEIGHBOURS = 12  # pages listed for each folder whose links are checked
+HELD, SESSION = "held", "session"
+REVIEW_ID = re.compile(r"^[A-Za-z0-9-]{1,80}$")
 PENDING, DONE, REJECTED, EXPIRED = "pending", "applied", "rejected", "expired"
 
 
@@ -88,14 +92,37 @@ class Reviews:
         return [r for r in (read_json(p, None) for p in sorted(self.dir.glob("*.json"))) if isinstance(r, dict)]
 
     def pending(self) -> Optional[dict]:
+        """The curator's waiting review. The held sessions are answered one by one, and block nothing."""
         for review in reversed(self.all()):
-            if review.get("status") == PENDING:
+            if review.get("status") == PENDING and review.get("kind") != HELD:
                 return review
         return None
 
+    def held(self) -> list[dict]:
+        return [r for r in self.all() if r.get("status") == PENDING and r.get("kind") == HELD]
+
+    def hold(self, path: Path, name: str, seg, device: str, pages: list[str], why: str) -> str:
+        """What a session of an untrusted machine would change, kept on a branch until the person answers."""
+        review_id = f"held-{now().strftime('%Y%m%d-%H%M%S')}-{sha256_text(seg.id)[:6]}"
+        branch = f"memex/review-{review_id}"
+        commit = self.repo.head("HEAD", cwd=path)
+        self.repo.git("branch", "--force", branch, commit)
+        write_json(self._path(review_id), {
+            "id": review_id, "kind": HELD, "created": iso(), "base": self.repo.head("main"), "branch": branch, "status": PENDING,
+            "device": device, "segment": seg.id, "questions": [], "links": [], "warnings": [],
+            "actions": [{
+                "n": 1, "kind": SESSION, "title": f"session of {device}: {seg.title or seg.id}"[:200], "pages": pages,
+                "reason": why[:600], "instruction": "", "commit": commit, "status": PENDING, "summary": "",
+                "modified": pages, "deleted": [],
+            }],
+        })
+        return review_id
+
     def get(self, review_id: str = "") -> Optional[dict]:
         if not review_id:
-            return self.pending()
+            return self.pending() or next(iter(self.held()), None)
+        if not REVIEW_ID.match(review_id):
+            return None
         return read_json(self._path(review_id), None)
 
     def refused(self, root: Path) -> list[dict]:
@@ -175,6 +202,9 @@ class Reviews:
                     return 0
                 try:
                     return self._run(force)
+                except StoreError as exc:
+                    eprint(f"memex: {exc}; the curator starts again next time.")
+                    return 1
                 finally:
                     self.server.end()
         except LockBusy:
@@ -341,7 +371,9 @@ class Reviews:
                     if not still_long:
                         break
                 if verdict.ok and verdict.changed:
-                    server._stamp_pages(path, verdict.touched)
+                    server._stamp_pages(
+                        path, verdict.touched, spread=tuple(verdict.touched + verdict.deleted), base=base,
+                    )
                     commit = repo.commit_all(path, f"curator: {action['title']}", "curator")
                     entry.update({
                         "commit": commit or "", "status": PENDING, "summary": str(result.get("summary", ""))[:300],
@@ -485,6 +517,8 @@ class Reviews:
             try:
                 self.migrate()
                 return self._decide(review_id, only, skip, reject_all)
+            except StoreError as exc:
+                return f"Nothing done: {exc}. Try again."
             finally:
                 self.server.end()
 
@@ -537,7 +571,7 @@ class Reviews:
             loc = i18n.current()
             lines = []
             for action in landed:
-                lines.append(loc.t("log.action", kind=loc.kinds[action["kind"]], title=action["title"]))
+                lines.append(loc.t("log.action", kind=loc.kinds.get(action["kind"], action["kind"]), title=action["title"]))
                 lines.extend(loc.t("log.deleted", path=p) for p in action.get("deleted", []))
             server._log(path, loc.roles["curator"], loc.t("log.review", id=review["id"], count=len(landed)), lines)
         index.write(path, load_wiki(path))
@@ -555,9 +589,15 @@ class Reviews:
         if not left:
             review["status"] = DONE if any(a.get("status") == DONE for a in review["actions"]) else REJECTED
             review["decided"] = iso()
-            repo.git("branch", "-D", review.get("branch", ""), check=False)
         self._save(review, f"curator: review {review['id']} answered")
-        server.publish()
+        try:
+            server.publish()
+        except StoreError as exc:
+            for number in opened.values():
+                self.log.close(number, f"not done: {exc}"[:200])
+            raise
+        if not left:
+            repo.git("branch", "-D", review.get("branch", ""), check=False)
         for action in chosen + refused:
             done = {DONE: "applied", REJECTED: "rejected"}.get(action["status"], "postponed: the page changed in the meantime")
             extra = {"commit": action["landed"], "undo": f"memex server undo {action['landed'][:12]}"} if action.get("landed") else {}
@@ -571,7 +611,7 @@ class Reviews:
     def expire(self) -> None:
         limit = time.time() - self.config.int("MEMEX_REVIEW_TTL_DAYS") * 86400
         for review in self.all():
-            if review.get("status") != PENDING:
+            if review.get("status") != PENDING or review.get("kind") == HELD:
                 continue
             created = parse_ts(review.get("created"))
             if created and created.timestamp() < limit:

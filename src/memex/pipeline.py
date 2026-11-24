@@ -24,6 +24,7 @@ from .lint import lint_wiki, summary as lint_summary
 from .notify import notify
 from .pages import Page, load_wiki, parse_page, wikilink
 from .segment import Segment
+from .store import Conflict, Store, StoreError
 from .util import (
     LockBusy, append_line, atomic_write, eprint, file_lock, iso, local_tz, now, read_json, safe_filename,
     sha256_text, slugify, write_json,
@@ -44,11 +45,13 @@ WEAVER_CONCEPTS = 5
 @dataclass
 class Outcome:
     segment: str
-    status: str            # integrated | nothing | short | failed | quarantined | unavailable
+    status: str            # integrated | held | nothing | short | failed | quarantined | unavailable
     title: str = ""
     folder: str = ""
     pages: list[str] = field(default_factory=list)
     detail: str = ""
+    entry: int = 0         # number of its line in the decision log, still open
+    commit: str = ""
     agent: bool = False    # the failure comes from a call to the agent, not from a rejection by the guardrails
 
 
@@ -60,6 +63,7 @@ class Server:
         self.vault = Vault(config, self.repo.dir)
         self.agent = Agent(config)
         self.decisions = DecisionLog(config.state_dir / "decisions.jsonl", config.device)
+        self.store = Store(config, self.repo, self.decisions)
         self.tz = local_tz(config.get("MEMEX_TZ"))
         self.lock_path = config.state_dir / "pipeline.lock"
         self.failures_path = config.state_dir / "failures.json"
@@ -100,24 +104,66 @@ class Server:
     # ── working with other machines (nothing to do when the wiki lives on this one only) ──
     def begin(self) -> str:
         """Before changing the wiki. Returns why it must wait, or an empty string."""
+        if not self.store.enabled:
+            return ""
+        try:
+            blocked = self.store.acquire()
+            if blocked:
+                return blocked
+            self.store.pull()
+            if self.repo.exists() and self.store.ahead():
+                self.store.publish()
+        except Conflict:
+            self.store.release()
+            return "another machine is publishing"
+        except StoreError as exc:
+            self.store.release()
+            return str(exc)
+        if self.repo.exists():
+            self.locale = i18n.use_for(self.repo.dir, self.config.get("MEMEX_LANG"))
         return ""
 
     def publish(self) -> None:
-        """After a change has landed on `main`."""
+        """After a change has landed on `main`. Without a common store there is nobody to tell."""
+        if not self.store.enabled:
+            return
+        try:
+            self.store.publish()
+        except StoreError:
+            self.store.discard()
+            raise
 
     def end(self) -> None:
         """Once the work is finished."""
+        if self.store.enabled:
+            try:
+                for problem in self.store.push_logs():
+                    notify(self.config, "memex: a decision log was changed", problem)
+            except StoreError as exc:
+                eprint(f"memex: {exc}")
+            self.store.release()
+        if self.config.get("MEMEX_COLLECT").strip() and self.repo.exists():
+            from .collect import share
+
+            for line in share(self.config, self.repo.dir):
+                eprint(f"memex: {line}")
 
     # ── syncing with the vault ────────────────────────────────────────────
     def sync_in(self) -> list[str]:
         """Brings back the human edits made in Obsidian and commits them."""
         if not self.repo.is_clean():
             self.repo.reset_main_checkout()
+        manifest = self.vault.snapshot()
         changed = self.vault.import_changes()
         if changed:
             index.write(self.repo.dir, load_wiki(self.repo.dir))
             shown = ", ".join(changed[:5]) + ("…" if len(changed) > 5 else "")
             self.repo.commit_all(self.repo.dir, f"human: edits from Obsidian ({shown})", "human")
+            try:
+                self.publish()
+            except StoreError:
+                self.vault.rewind(manifest)      # the edits are still in the vault: taken again next time
+                raise
         return changed
 
     def sync_out(self) -> None:
@@ -170,10 +216,24 @@ class Server:
         with open(root / "log.md", "a", encoding="utf-8") as handle:
             handle.write(entry)
 
-    def _stamp_pages(self, root: Path, paths: list[str], source_id: str = "") -> None:
-        """Provenance kept by the code: every page touched gets the source and the date."""
+    def marks(self, root: Path, base: str, path: str) -> set[str]:
+        """The untrusted machines that fed this page, as of `base`."""
+        text = self.repo.show(base, path, cwd=root)
+        return set(frontmatter.as_list(frontmatter.parse(text)[0].get(i18n.K_UNTRUSTED))) if text else set()
+
+    def _stamp_pages(
+        self, root: Path, paths: list[str], source_id: str = "", untrusted: str = "", spread: tuple = (), base: str = "HEAD",
+    ) -> None:
+        """Provenance kept by the code: every page touched gets the source and the date.
+
+        The mark of an untrusted machine never goes away by itself, and follows the text: an action that
+        touches several pages (`spread`) may have moved it from any of them to any other.
+        """
         loc = i18n.current()
         today = now().astimezone(self.tz).strftime("%Y-%m-%d")
+        carried: set[str] = set()
+        for relative in spread:
+            carried |= self.marks(root, base, relative)
         for relative in paths:
             target = root / relative
             try:
@@ -186,6 +246,9 @@ class Server:
                 updates[i18n.K_SOURCES] = (sources + [source_id])[-SOURCES_KEPT:]
             updates[loc.k_updated] = today
             text = target.read_text(encoding="utf-8")
+            marks = self.marks(root, base, relative) | carried | ({untrusted} if untrusted else set())
+            if marks or i18n.K_UNTRUSTED in page.meta:
+                updates[i18n.K_UNTRUSTED] = sorted(marks)
             stamped = frontmatter.set_keys(text, updates)
             if stamped != text:
                 atomic_write(target, stamped)
@@ -331,14 +394,35 @@ class Server:
             return Outcome(seg.id, "nothing", seg.title, detail=summary), verdict
         chosen = folder or self._folder_of_result(result, verdict.touched)
         outcome = Outcome(seg.id, "integrated", seg.title, chosen, sorted(verdict.touched), summary)
-        self._stamp_pages(path, verdict.touched, seg.id)
+        untrusted = self.config.untrusted(seg.device)
+        self._stamp_pages(path, verdict.touched, seg.id, untrusted, base=base)
+        allowed, why = True, summary
+        if untrusted:
+            from .guard import check
+
+            allowed, why = check(self, path, base, seg, untrusted, sorted(verdict.touched), summary)
+        outcome.entry = self.decisions.open(
+            "archivist" if allowed else "guard", "record" if allowed else "hold", seg.title or seg.id, why,
+            segment=seg.id, device=untrusted or seg.device, pages=sorted(verdict.touched),
+        )
+        if not allowed:
+            from .review import Reviews
+
+            self.repo.commit_all(path, f"archivist: {seg.title or seg.id}\n\nsource: {seg.id}", "archivist")
+            review_id = Reviews(self).hold(path, name, seg, untrusted, sorted(verdict.touched), why)
+            outcome.status, outcome.pages, outcome.folder = "held", [], ""
+            outcome.detail = i18n.current().t("journal.held", device=untrusted)
+            outcome.commit = review_id
+            self.repo.drop_worktree(name)
+            return outcome, verdict
         self._remember_project(path, seg, chosen)
         self._finish(path, seg, outcome, role="archivist")
         try:
-            self.repo.commit_all(path, f"archivist: {seg.title or seg.id}\n\nsource: {seg.id}", "archivist")
+            outcome.commit = self.repo.commit_all(path, f"archivist: {seg.title or seg.id}\n\nsource: {seg.id}", "archivist") or ""
             self.repo.land(name)
         except LandConflict as exc:
             self.repo.drop_worktree(name)
+            self.decisions.close(outcome.entry, "not done: the wiki changed meanwhile")
             return Outcome(seg.id, "failed", seg.title, detail=f"merge conflict: {exc}"[:300]), verdict
         self.repo.drop_worktree(name)
         return outcome, verdict
@@ -390,9 +474,26 @@ class Server:
             self._record_only(seg, outcome)
             return outcome
         outcome, _verdict = self.integrate(seg, extracted)
-        if outcome.status == "nothing":
+        if outcome.status in ("nothing", "held"):
             self._record_only(seg, outcome)
         return outcome
+
+    def _decided(self, seg: Segment, outcome: Outcome) -> None:
+        """The outcome of a segment in the decision log, once it is really in the wiki."""
+        if outcome.entry:
+            extra = {}
+            if outcome.status == "held":
+                extra["command"] = f"memex server review approve --id {outcome.commit}"
+            elif outcome.commit:
+                extra = {"commit": outcome.commit, "undo": f"memex server undo {outcome.commit[:12]}"}
+            self.decisions.close(outcome.entry, {"held": "waits for you"}.get(outcome.status, "integrated"), **extra)
+            outcome.entry = 0
+        elif outcome.status in ("nothing", "short", "quarantined"):
+            self.decisions.record(
+                "archivist", "quarantine" if outcome.status == "quarantined" else "silent", seg.title or seg.id, outcome.detail,
+                {"nothing": "nothing to record", "short": "too short to be read"}.get(outcome.status, outcome.status),
+                segment=seg.id, device=self.config.untrusted(seg.device) or seg.device,
+            )
 
     def _archive(self, seg: Segment, quarantine: bool = False) -> None:
         if not seg.path:
@@ -419,15 +520,43 @@ class Server:
         self._down = False
         try:
             with file_lock(self.lock_path):
-                for _round in range(50):
-                    code |= self._run(started, failed)
-                    if self._down:
-                        break
-                    waiting = [p for p in self.pending() if p.name not in failed]
-                    if not waiting or time.time() - started > self.config.int("MEMEX_RUN_BUDGET_S"):
-                        break
+                blocked = self.begin()
+                if blocked:
+                    eprint(f"memex: {blocked}; nothing done, nothing lost.")
+                    return 0
+                try:
+                    return self._rounds(started, failed)
+                finally:
+                    self.end()
         except LockBusy:
             eprint("memex: a run is already in progress.")
+        return code
+
+    def _rounds(self, started: float, failed: set) -> int:
+        code, conflicts = 0, 0
+        for _round in range(50):
+            try:
+                code |= self._run(started, failed)
+            except Conflict:
+                # Another machine published meanwhile: start again from its version.
+                conflicts += 1
+                eprint("memex: another machine published first; this run starts again from its version.")
+                if conflicts > 5:
+                    return code
+                try:
+                    self.store.pull()
+                except StoreError as exc:
+                    eprint(f"memex: {exc}")
+                    return 1
+                continue
+            except StoreError as exc:
+                eprint(f"memex: {exc}; the run stops, nothing is lost.")
+                return 1
+            if self._down:
+                break
+            waiting = [p for p in self.pending() if p.name not in failed]
+            if not waiting or time.time() - started > self.config.int("MEMEX_RUN_BUDGET_S"):
+                break
         return code
 
     def _run(self, started: float, failed: set) -> int:
@@ -435,7 +564,11 @@ class Server:
         self.init()
         self.repo.cleanup_stale()
         self._sweep_local_sources()
+        self._collect()
         human = self.sync_in()
+        if self.store.enabled:
+            self.publish()                 # the very first version, from the machine that creates the wiki
+            self.store.exchange_segments(self.ledger_ids())
         failures = read_json(self.failures_path, {}) or {}
         done = self.ledger_ids()
         outcomes: list[Outcome] = []
@@ -477,6 +610,14 @@ class Server:
                     outcomes.append(outcome)
                     self._down = True
                     break
+            if outcome.status != "failed":
+                try:
+                    self.publish()
+                except StoreError:
+                    if outcome.entry:
+                        self.decisions.close(outcome.entry, "not published: done again later")
+                    self._report(outcomes, "", human, 0)
+                    raise
             if outcome.status == "failed":
                 failed.add(path.name)
                 entry = failures.get(seg.id) or {"count": 0}
@@ -490,6 +631,7 @@ class Server:
                 failures.pop(seg.id, None)
                 self._archive(seg)
                 done.add(seg.id)
+            self._decided(seg, outcome)
             write_json(self.failures_path, failures)
             outcomes.append(outcome)
             self.sync_out()
@@ -505,6 +647,8 @@ class Server:
         if not self._down and (any(o.status == "integrated" for o in outcomes) or human):
             try:
                 weaver = self.run_weaver()
+            except StoreError:
+                weaver = "another machine published first, postponed"
             except Exception as exc:
                 self.repo.cleanup_stale()
                 weaver = f"internal error ({str(exc)[:120]})"
@@ -525,12 +669,22 @@ class Server:
         except Exception as exc:  # local capture must never block archiving
             eprint(f"memex: local sweep failed ({exc})")
 
+    def _collect(self) -> None:
+        """The sessions of the machines that are not trusted: fetched from here, they cannot come by themselves."""
+        if not self.config.get("MEMEX_COLLECT").strip():
+            return
+        from .collect import collect
+
+        for line in collect(self.config):
+            eprint(f"memex: {line}")
+
     def _report(
         self, outcomes: list[Outcome], weaver: str, human: list[str], left_over: int, newly_down: bool = False,
     ) -> None:
         integrated = [o for o in outcomes if o.status == "integrated"]
         failed = [o for o in outcomes if o.status in ("failed", "quarantined")]
         quiet = [o for o in outcomes if o.status in ("nothing", "short")]
+        held = [o for o in outcomes if o.status == "held"]
         lines = []
         for outcome in integrated:
             where = outcome.folder.split("/")[-1] if outcome.folder else "wiki"
@@ -541,6 +695,8 @@ class Server:
             lines.append(f"• {len(human)} edit(s) made in Obsidian picked up")
         if quiet:
             lines.append(f"• {len(quiet)} session(s) with nothing to record (journal only)")
+        for outcome in held:
+            lines.append(f"⚠ held, waits for your answer: {outcome.title or outcome.segment} — memex server review show --id {outcome.commit}")
         for outcome in failed:
             label = "quarantined" if outcome.status == "quarantined" else "failed, will retry on the next run"
             lines.append(f"⚠ {outcome.title or outcome.segment}: {label} — {outcome.detail}")
@@ -560,6 +716,7 @@ class Server:
             level == "always"
             or (level == "changes" and (integrated or failed or weaver))
             or (level == "failures" and failed)
+            or (level != "never" and held)         # something suspicious is never only a line in a log
             or (level != "never" and newly_down)   # only once per outage, not on every run
         )
         if wanted:
@@ -636,20 +793,30 @@ class Server:
             return ""
         loc = i18n.current()
         concepts = [p for p in verdict.touched if p.startswith(f"{loc.concepts}/")]
-        self._stamp_pages(path, concepts)
+        self._stamp_pages(path, concepts, spread=tuple(verdict.touched), base=base)
         pages = load_wiki(path)
         self._log(
             path, loc.roles["weaver"], loc.t("log.linked", count=len(verdict.touched)),
             [wikilink(p, pages[p].title if p in pages else "") for p in sorted(verdict.touched)[:30]],
         )
         index.write(path, load_wiki(path))
+        entry = self.decisions.open(
+            "weaver", "record", f"{len(verdict.touched)} page(s) linked", "links and concept pages", pages=sorted(verdict.touched),
+        )
         try:
-            self.repo.commit_all(path, f"weaver: {len(verdict.touched)} page(s) linked", "weaver")
+            commit = self.repo.commit_all(path, f"weaver: {len(verdict.touched)} page(s) linked", "weaver")
             self.repo.land(name)
+            self.publish()
         except LandConflict:
             self.repo.drop_worktree(name)
+            self.decisions.close(entry, "not done: the wiki changed meanwhile")
             return "merge conflict, postponed"
-        self.repo.drop_worktree(name)
+        except StoreError:
+            self.decisions.close(entry, "not published: done again later")
+            raise
+        finally:
+            self.repo.drop_worktree(name)
+        self.decisions.close(entry, "linked", commit=commit or "", undo=f"memex server undo {(commit or '')[:12]}")
         created = [p for p in verdict.added if p.startswith(f"{loc.concepts}/")]
         return f"{len(verdict.touched)} page(s) linked" + (f", {len(created)} concept(s) created" if created else "")
 
@@ -672,6 +839,9 @@ class Server:
             "agent_unavailable": read_json(self.down_path, None) or "no",
             "sandbox": self.agent.sandbox_state(),
             "vault": str(self.config.vault_dir) if self.config.vault_dir else "(disabled)",
+            "common_store": (
+                f"{self.config.get('MEMEX_STORE')}, version {self.store.state().get('generation', 0)}" if self.store.enabled else "(none)"
+            ),
         }
 
 

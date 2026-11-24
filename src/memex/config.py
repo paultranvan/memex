@@ -78,7 +78,22 @@ DEFAULTS: dict[str, str] = {
     "MEMEX_REVIEWER": "0",
     "MEMEX_REVIEWER_ASK": "merge,delete",
     "MEMEX_SERVER_BACKUP_KEEP": "14",
+    # ── several trusted machines on the same wiki ─────────────────────────
+    "MEMEX_STORE": "",
+    "MEMEX_STORE_KEY_FILE": "~/.config/memex/store.key",
+    "MEMEX_STORE_SSH_OPTS": "-o BatchMode=yes -o ConnectTimeout=6",
+    "MEMEX_STORE_LOGS": "",
+    # ── machines that are not trusted ─────────────────────────────────────
+    "MEMEX_COLLECT": "",
+    "MEMEX_COLLECT_SSH_OPTS": "-o BatchMode=yes -o ConnectTimeout=6 -o ForwardAgent=no",
+    "MEMEX_UNTRUSTED": "",
+    "MEMEX_GUARD_CMD": "",
+    "MEMEX_GUARD_TIMEOUT_S": "400",
 }
+
+# In front of the name of a machine whose sessions were collected: it travels with the segments, so that
+# no machine can take them for its own because of a missing setting.
+UNTRUSTED = "untrusted--"
 
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 
@@ -181,6 +196,12 @@ class Config:
     @property
     def host_state(self) -> Path:
         return self.data_dir / "state.json"
+
+    def untrusted(self, device: str) -> str:
+        """The name of the machine when its sessions are not to be trusted, an empty string otherwise."""
+        if device.startswith(UNTRUSTED):
+            return device[len(UNTRUSTED):]
+        return device if device in self.list("MEMEX_UNTRUSTED") else ""
 
     @property
     def server_ssh(self) -> str:
