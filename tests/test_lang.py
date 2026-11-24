@@ -28,6 +28,7 @@ PLACEHOLDERS = {
     "curate-diagnose": {"conventions", "report", "changed", "index", "refused", "max_actions"},
     "curate-links": {"conventions", "folder", "neighbours", "broken", "index", "refused"},
     "curate-apply": {"conventions", "action", "sizes"},
+    "review": {"pages", "before", "diff"},
 }
 
 
@@ -312,7 +313,7 @@ class Strings(unittest.TestCase):
             for table, pattern in patterns.items():
                 for found in re.findall(pattern, text):
                     name = found if isinstance(found, str) else next(part for part in found if part)
-                    if table == "roles" and name in ("extract", "integrate", "weave", "diagnose", "links", "apply", "probe"):
+                    if table == "roles" and name in ("extract", "integrate", "weave", "diagnose", "links", "apply", "review", "probe"):
                         continue                       # `role=` is also how the pipeline names the agent's task
                     used.add((table, name, path.name))
         self.assertGreater(len({name for table, name, _ in used if table == "strings"}), 30)      # the scan does see the calls

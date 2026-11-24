@@ -2,7 +2,7 @@
 """Deterministic fake agent for the tests: it plays every role of the pipeline without an LLM.
 
 The pipeline says what it expects through the environment: MEMEX_ROLE (extract,
-integrate, weave, diagnose, links, apply or probe) and MEMEX_LANG (the wiki language).
+integrate, weave, diagnose, links, apply, review or probe) and MEMEX_LANG (the wiki language).
 The prompt is read from $MEMEX_PROMPT_FILE and the work happens in the current
 directory. Nothing here is tied to one language: folder names and header keys
 come from `memex.i18n`, and the places where the prompt is searched come from
@@ -11,7 +11,9 @@ the prompt templates (`prompts/<lang>/`) and from the i18n strings.
 FAKE_AGENT_MODE simulates the misbehaviours the guardrails must stop:
 fail, fail_work, garbage, silent, delete, delete_once, edit_decision, outside,
 rewrite (the weaver, or the curator on a `link` action, changes the text), no_concepts,
-no_findings (the curator reports on no folder's links), half_condensed (the curator needs two passes). FAKE_AGENT_CALLS names a file that gets one JSON line per call.
+no_findings (the curator reports on no folder's links), half_condensed (the curator needs two passes), review_lost, review_added,
+review_lazy (the reviewer says it did not read), review_garbage, lossy and
+inventive (a condensed page loses or gains a detail). FAKE_AGENT_CALLS names a file that gets one JSON line per call.
 
 In the test transcripts, a line `DECISION: title | content | reason` (or FACT:,
 DEAD_END:) declares an item to extract, `@Name` an entity, and `TOPIC: name`
@@ -234,12 +236,30 @@ def apply() -> None:
             if MODE == "half_condensed":     # removes one repetition per pass
                 target.write_text(text.replace("\nRepetition.", "", 1), encoding="utf-8")
             else:
+                if MODE == "lossy":      # a detail goes with the repetitions
+                    text = text.replace("port 5984", "a port")
+                if MODE == "inventive":  # a detail that nobody wrote
+                    text = text.replace("port 5984", "port 5984 since 2026-01-02")
                 target.write_text(text.replace("\nRepetition.", "") + "\nCondensed.\n", encoding="utf-8")
     Path(".memex-result.json").write_text(json.dumps({"done": True, "summary": "Test action applied."}), encoding="utf-8")
 
 
+def review() -> None:
+    if MODE == "review_garbage":
+        print("Looks fine to me.")
+        return
+    pages = [line[2:] for line in section("review", "pages").splitlines() if line.startswith("- ")]
+    assert pages and "Why:" not in prompt and "reason" not in section("review", "pages")
+    print(json.dumps({
+        "read": [] if MODE == "review_lazy" else pages,
+        "lost": [{"fact": "the port was not checked", "page": pages[0]}] if MODE == "review_lost" else [],
+        "added": [{"claim": "it is now fixed", "page": pages[0]}] if MODE == "review_added" else [],
+    }))
+
+
 ROLES = {
     "extract": extract, "integrate": integrate, "weave": weave, "diagnose": diagnose, "links": check_links, "apply": apply,
+    "review": review,
 }
 if ROLE not in ROLES:
     sys.exit(3)

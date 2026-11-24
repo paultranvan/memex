@@ -956,7 +956,7 @@ class ServerState(Sandbox):
     def test_curator_checks_the_links_of_the_folders_due_first_then_of_those_checked_longest_ago(self):
         self.set(MEMEX_CURATOR_LINK_FOLDERS="2")
         server = self.linked_server()
-        marker = self.server_home / "state/curator.json"
+        marker = self.server_home / "wiki/.memex/curator.json"
         # first run: nothing was ever checked, so in alphabetical order; each folder comes with its neighbours
         self.assertEqual(self.curator_run(server), [
             ("Projects/A", "- Concepts/Git.md — Version control.\n- Topics/C/C.md — Page C."), ("Projects/B", "(none)")])
@@ -1029,7 +1029,7 @@ class ServerState(Sandbox):
         server = self.linked_server()
         os.environ["FAKE_AGENT_MODE"] = "no_findings"
         self.curator_run(server)
-        state = json.loads((self.server_home / "state/curator.json").read_text(encoding="utf-8"))
+        state = json.loads((self.server_home / "wiki/.memex/curator.json").read_text(encoding="utf-8"))
         self.assertEqual(state["links_checked"], {})
         self.assertEqual(state["links_due"], ["Projects/A", "Projects/B", "Topics/C"])
         review = Reviews(server).all()[-1]

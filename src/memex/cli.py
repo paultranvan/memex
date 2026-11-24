@@ -73,13 +73,21 @@ def build_parser() -> argparse.ArgumentParser:
     p = ssub.add_parser("curate", help="run the curator (proposes a review)")
     p.add_argument("--force", action="store_true")
     p = ssub.add_parser("review", help="show, approve or reject the curator's review")
-    p.add_argument("action", nargs="?", default="show", choices=["show", "approve", "reject", "list"])
+    p.add_argument("action", nargs="?", default="show", choices=["show", "approve", "reject", "list", "examine"])
     p.add_argument("--id", default="")
     p.add_argument("--only", default="", help="apply only these actions: 1,3")
     p.add_argument("--except", dest="skip", default="", help="apply all but these: 2")
     p = ssub.add_parser("restore", help="bring back a deleted page or an older version")
     p.add_argument("path")
     p.add_argument("--rev", default="")
+    p = ssub.add_parser("undo", help="take back what one commit of an agent did to the pages")
+    p.add_argument("rev")
+    p = ssub.add_parser("log", help="what the agents decided in your place, and why")
+    p.add_argument("--held", action="store_true", help="only what waits for you")
+    p.add_argument("--actor", default="", help="only this agent")
+    p.add_argument("--since", default="", help="7d, 12h, or a date (YYYY-MM-DD)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--verify", action="store_true", help="check that no line was changed or removed")
     ssub.add_parser("backup", help="create a backup")
     p = ssub.add_parser("restore-backup", help="rebuild the server from a backup")
     p.add_argument("file")
@@ -169,7 +177,7 @@ def cmd_server(config: Config, args: argparse.Namespace) -> int:
     from . import serverops
     from .lint import lint_wiki, summary
     from .pipeline import Server
-    from .review import Reviews, restore
+    from .review import Reviews, restore, undo
 
     server = Server(config)
     command = args.server_command
@@ -190,7 +198,12 @@ def cmd_server(config: Config, args: argparse.Namespace) -> int:
     if command == "curate":
         return Reviews(server).run(force=args.force)
     if command == "review":
+        from .util import file_lock
+
         reviews = Reviews(server)
+        if reviews.outdated():
+            with file_lock(server.lock_path, wait=True):
+                reviews.migrate()
         if args.action == "list":
             for review in reviews.all():
                 print(f"{review['id']}  {review.get('status')}  {len(review.get('actions', []))} action(s)")
@@ -199,12 +212,25 @@ def cmd_server(config: Config, args: argparse.Namespace) -> int:
             review = reviews.get(args.id)
             print(reviews.format(review) if review else "No pending review.")
             return 0
+        if args.action == "examine":          # the reviewer's verdicts, without applying anything
+            review = reviews.get(args.id)
+            if not review or review.get("status") != "pending":
+                print("No pending review.")
+                return 0
+            with file_lock(server.lock_path, wait=True):
+                print(reviews.format(reviews.examine(review, save=False)))
+            return 0
         if args.action == "reject":
             print(reviews.decide(args.id, reject_all=True))
             return 0
         only = _numbers(args.only) if args.only else None
         print(reviews.decide(args.id, only=only, skip=_numbers(args.skip) if args.skip else None))
         return 0
+    if command == "undo":
+        print(undo(server, args.rev))
+        return 0
+    if command == "log":
+        return cmd_log(server, args)
     if command == "restore":
         print(restore(server, args.path, args.rev))
         return 0
@@ -233,6 +259,34 @@ def cmd_server(config: Config, args: argparse.Namespace) -> int:
         return 0
     print("Give a command: memex server --help", file=sys.stderr)
     return 2
+
+
+def cmd_log(server, args: argparse.Namespace) -> int:
+    from .decisions import since
+
+    log = server.decisions
+    if args.verify:
+        problems = log.verify()
+        print("\n".join(problems) or "intact")
+        return 1 if problems else 0
+    limit = since(args.since)
+    items = [
+        d for d in log.decisions()
+        if (not args.held or d["action"] == "hold") and (not args.actor or d["actor"] == args.actor)
+        and (not limit or str(d.get("at", "")) >= limit)
+    ]
+    if args.json:
+        print(json.dumps(items, ensure_ascii=False, indent=1))
+        return 0
+    for item in items:
+        print(f"{item['at']}  {item['host']}  {item['actor']}: {item['action']} — {item['subject']}")
+        if item.get("why"):
+            print(f"    why: {item['why']}")
+        print(f"    result: {item['result']}")
+        for key in ("undo", "command"):
+            if (item.get("details") or {}).get(key):
+                print(f"    {key}: {item['details'][key]}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

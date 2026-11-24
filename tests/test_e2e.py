@@ -29,7 +29,8 @@ class EndToEnd(Sandbox):
         return [json.loads(line) for line in self.wiki(".memex/ledger.jsonl").splitlines()]
 
     def state(self, name):
-        return json.loads((self.server_home / "state" / name).read_text(encoding="utf-8"))
+        folder = "wiki/.memex" if name == "curator.json" else "state"
+        return json.loads((self.server_home / folder / name).read_text(encoding="utf-8"))
 
     def solitaire_session(self, **kwargs):
         repo = getattr(self, "_solitaire", None) or self.make_repo("solitaire", "git@github.com:me/solitaire.git")

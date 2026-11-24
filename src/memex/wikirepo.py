@@ -47,6 +47,13 @@ class WikiRepo:
         proc = run(["git", "-c", "core.quotepath=false", *args], cwd=cwd or self.dir, env=env, check=check)
         return proc.stdout.strip()
 
+    def git_raw(self, *args: str, cwd: Optional[Path] = None, input: Optional[str] = None) -> str:
+        """The output as it is: a patch must keep its last line break."""
+        return run(
+            ["git", "-c", "core.quotepath=false", *args], cwd=cwd or self.dir, input=input,
+            env={"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C.UTF-8"},
+        ).stdout
+
     def exists(self) -> bool:
         return (self.dir / ".git").exists()
 

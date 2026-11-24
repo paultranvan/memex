@@ -21,10 +21,12 @@ from typing import Optional
 
 from . import i18n, index
 from .agent import AgentError, parse_json_reply
+from .decisions import DecisionLog
 from .lint import lint_wiki
 from .notify import notify
 from .pages import content_pages, folder_of, is_decision_path, load_wiki
 from .pipeline import RESULT_FILE, Server
+from .reviewer import APPLY, Reviewer
 from .util import CommandError, LockBusy, append_line, eprint, file_lock, iso, now, parse_ts, read_json, write_json
 from .validate import validate
 from .wikirepo import LandConflict
@@ -45,11 +47,40 @@ class Reviews:
         self.server = server
         self.config = server.config
         self.repo = server.repo
-        self.dir = self.config.state_dir / "reviews"
+        # In the wiki's own repository, so that every machine that works on the wiki sees the same reviews.
+        self.dir = self.repo.dir / ".memex" / "reviews"
+        self.marker = self.repo.dir / ".memex" / "curator.json"
+        self.log: DecisionLog = server.decisions
+        self.reviewer = Reviewer(server)
 
     # ── storage ───────────────────────────────────────────────────────────
     def _path(self, review_id: str) -> Path:
         return self.dir / f"{review_id}.json"
+
+    def outdated(self) -> bool:
+        old = self.config.state_dir
+        return (old / "curator.json").exists() or any((old / "reviews").glob("*.json"))
+
+    def migrate(self) -> None:
+        """Earlier versions kept the reviews beside the repository."""
+        old_dir, old_marker = self.config.state_dir / "reviews", self.config.state_dir / "curator.json"
+        moved = False
+        for source in sorted(old_dir.glob("*.json")) if old_dir.is_dir() else []:
+            if not self._path(source.stem).exists():
+                write_json(self._path(source.stem), read_json(source, {}))
+            source.unlink()
+            moved = True
+        if old_marker.exists():
+            if not self.marker.exists():
+                write_json(self.marker, read_json(old_marker, {}) or {})
+            old_marker.unlink()
+            moved = True
+        if moved:
+            self.repo.commit_all(self.repo.dir, "curator: state moved into the wiki repository", "memex")
+
+    def _save(self, review: dict, message: str) -> None:
+        write_json(self._path(review["id"]), review)
+        self.repo.commit_all(self.repo.dir, message, "curator")
 
     def all(self) -> list[dict]:
         if not self.dir.is_dir():
@@ -138,36 +169,48 @@ class Reviews:
     def run(self, force: bool = False) -> int:
         try:
             with file_lock(self.server.lock_path, wait=True):
-                return self._run(force)
+                blocked = self.server.begin()
+                if blocked:
+                    eprint(f"memex: {blocked}; the curator does not run.")
+                    return 0
+                try:
+                    return self._run(force)
+                finally:
+                    self.server.end()
         except LockBusy:
             return 0
 
     def _run(self, force: bool) -> int:
         server, repo, config = self.server, self.repo, self.config
         server.init()
-        self.expire()
-        if self.pending():
-            eprint("memex: a review is already waiting for your answer; no new run.")
-            return 0
+        self.migrate()
         server.sync_in()
+        self.expire()
+        waiting_review = self.pending()
+        if waiting_review:
+            eprint("memex: a review is already waiting for your answer; no new run.")
+            self.remind(waiting_review, blocked=True)
+            return 0
         head = repo.head("main")
-        marker = config.state_dir / "curator.json"
+        marker = self.marker
         state = read_json(marker, {}) or {}
         last = state.get("head", "")
         checked = state.get("links_checked") if isinstance(state.get("links_checked"), dict) else {}
         waiting = [str(f) for f in state.get("links_due")] if isinstance(state.get("links_due"), list) else []
         loc = i18n.current()
         report = lint_wiki(config, repo.dir)
-        changed = ""
+        changed, known = "", False
         if last:
             try:
                 changed = repo.git("diff", "--name-only", f"{last}..{head}", "--", *loc.content_dirs)
+                known = True
             except CommandError:
                 changed = ""
         changed_paths = changed.splitlines()
         due = self.links_due(load_wiki(repo.dir), changed_paths, checked, waiting)
         # An unchanged wiki gets no new diagnosis, but the folders still due for a link check get theirs.
-        diagnose = force or last != head
+        # The commits that only hold bookkeeping (this state, the reviews) do not count as a change.
+        diagnose = force or not known or bool(changed_paths)
         limit = max(config.int("MEMEX_CURATOR_LINK_FOLDERS"), 0)
         if not diagnose and not (due and limit):
             eprint("memex: the wiki has not changed since the curator's last run.")
@@ -320,6 +363,7 @@ class Reviews:
         write_json(marker, {
             "head": head, "date": stamp, "links_checked": checked, "links_due": sorted(due - reported, key=str.lower),
         })
+        repo.commit_all(repo.dir, f"curator: state of run {review_id}", "curator")
         proposals = [a for a in applied if a["status"] == PENDING]
         if not proposals:
             repo.git("branch", "-D", f"memex/{name}", check=False)
@@ -331,14 +375,76 @@ class Reviews:
             "status": PENDING if proposals else DONE, "actions": applied, "questions": questions, "links": findings,
             "warnings": warnings,
         }
-        self.dir.mkdir(parents=True, exist_ok=True)
-        write_json(self._path(review_id), review)
-        subject = f"memex: the curator proposes {len(proposals)} action(s)"
+        self._save(review, f"curator: review {review_id} proposed")
+        summary = ""
+        if self.reviewer.enabled and proposals:
+            self.examine(review)
+            summary = self._settle(review)
+        server.publish()
+        server.sync_out()
+        left = [a for a in review["actions"] if a.get("status") == PENDING]
+        subject = f"memex: {len(left)} action(s) need your answer" if summary else \
+            f"memex: the curator proposes {len(proposals)} action(s)"
+        if summary and not left:
+            subject = f"memex: {summary}"
         if warnings:
             subject += f", {len(left_out) + len(failed)} folder(s) left unchecked"
         notify(config, subject, self.format(review))
         print(self.format(review))
         return 0
+
+    # ── the reviewer ──────────────────────────────────────────────────────
+    def examine(self, review: dict, save: bool = True) -> dict:
+        """The reviewer's verdict on every waiting action, kept in the review. Applies nothing."""
+        for action in review["actions"]:
+            if action.get("status") != PENDING:
+                continue
+            verdict = self.reviewer.review(action, f"review-{review['id']}-a{action['n']}")
+            action["verdict"] = {"decision": verdict.decision, "why": verdict.why, "model": verdict.model}
+        if save:
+            self._save(review, f"reviewer: review {review['id']} read")
+        return review
+
+    def _settle(self, review: dict) -> str:
+        """Applies what the reviewer found harmless; the rest keeps waiting for the person."""
+        chosen = []
+        for action in review["actions"]:
+            if action.get("status") != PENDING:
+                continue
+            verdict = action.get("verdict") or {}
+            if verdict.get("decision") == APPLY:
+                chosen.append(action["n"])
+            else:
+                self.log.record(
+                    "reviewer", "hold", f"[{action['kind']}] {action['title']}", verdict.get("why", ""), "waits for you",
+                    review=review["id"], number=action["n"], pages=action.get("pages", []),
+                    command=f"memex server review approve --id {review['id']} --only {action['n']}",
+                )
+        if not chosen:
+            return ""
+        return self._decide(review["id"], only=chosen, skip=None, reject_all=False, actor="reviewer", keep=True, into=review)
+
+    def remind(self, review: dict, blocked: bool = False) -> None:
+        """A review is announced once; it is easily missed. At most one reminder a day."""
+        stamp = self.config.state_dir / "review-reminder.json"
+        last = (read_json(stamp, {}) or {}).get("at", 0)
+        if time.time() - last < 86400:
+            return
+        left = [a for a in review.get("actions", []) if a.get("status") == PENDING]
+        text = f"Review {review['id']}: {len(left)} action(s) and {len(review.get('questions', []))} question(s) wait for you."
+        if blocked:
+            text += " The curator does nothing until you answer."
+        days = self.days_left(review)
+        if days is not None:
+            text += f" It expires in {days} day(s)."
+        write_json(stamp, {"at": time.time()})
+        notify(self.config, "memex: a review waits for your answer", text + "\n\n" + self.format(review))
+
+    def days_left(self, review: dict) -> Optional[int]:
+        created = parse_ts(review.get("created"))
+        if not created:
+            return None
+        return max(int((created.timestamp() + self.config.int("MEMEX_REVIEW_TTL_DAYS") * 86400 - time.time()) // 86400), 0)
 
     def format(self, review: dict) -> str:
         lines = [f"Review {review['id']} — {review.get('status')}"]
@@ -351,6 +457,12 @@ class Reviews:
                 lines.append(f"   Why: {action['reason']}")
             if action.get("deleted"):
                 lines.append(f"   Pages deleted: {', '.join(action['deleted'])}")
+            verdict = action.get("verdict")
+            if verdict:
+                said = "would apply it" if verdict["decision"] == APPLY else "leaves it to you"
+                if action.get("status") != PENDING:
+                    said = "applied it" if action.get("by") == "reviewer" else said
+                lines.append(f"   Reviewer: {said} — {verdict['why']}")
         for question in review.get("questions", []):
             lines.append(f"\n? To decide: {question['title']}\n   {question.get('detail', '')}")
         if review.get("links"):
@@ -367,20 +479,39 @@ class Reviews:
         reject_all: bool = False,
     ) -> str:
         with file_lock(self.server.lock_path, wait=True):
-            return self._decide(review_id, only, skip, reject_all)
+            blocked = self.server.begin()
+            if blocked:
+                return f"Not now: {blocked}."
+            try:
+                self.migrate()
+                return self._decide(review_id, only, skip, reject_all)
+            finally:
+                self.server.end()
 
-    def _decide(self, review_id: str, only: Optional[list[int]], skip: Optional[list[int]], reject_all: bool) -> str:
+    def _decide(
+        self, review_id: str, only: Optional[list[int]], skip: Optional[list[int]], reject_all: bool,
+        actor: str = "you", keep: bool = False, into: Optional[dict] = None,
+    ) -> str:
+        """`keep`: what is not chosen keeps waiting instead of being rejected. `into`: the review to update in place."""
         server, repo = self.server, self.repo
-        review = self.get(review_id)
+        review = into if into is not None else self.get(review_id)
         if not review or review.get("status") != PENDING:
             return "No pending review."
         candidates = [a for a in review["actions"] if a.get("status") == PENDING]
         chosen = [] if reject_all else [
             a for a in candidates if (only is None or a["n"] in only) and not (skip and a["n"] in skip)
         ]
-        refused = [a for a in candidates if a not in chosen]
+        refused = [] if keep else [a for a in candidates if a not in chosen]
         server.sync_in()
         landed, conflicts = [], []
+        # Written before anything changes: without an entry in the log, nothing happens.
+        opened = {
+            a["n"]: self.log.open(
+                actor, "apply" if a in chosen else "reject", f"[{a['kind']}] {a['title']}",
+                (a.get("verdict") or {}).get("why", "") if actor != "you" else "your answer",
+                review=review["id"], number=a["n"], pages=a.get("pages", []), deleted=a.get("deleted", []),
+            ) for a in chosen + refused
+        }
         name = f"apply-{review['id']}"
         path = repo.new_worktree(name)
         for action in chosen:
@@ -389,7 +520,8 @@ class Reviews:
                     "cherry-pick", "--allow-empty", "--keep-redundant-commits", action["commit"], cwd=path,
                     author="curator",
                 )
-                action["status"] = DONE
+                action["status"], action["by"] = DONE, actor
+                action["landed"] = repo.head("HEAD", cwd=path)
                 landed.append(action)
             except CommandError:
                 repo.git("cherry-pick", "--abort", cwd=path, check=False)
@@ -415,13 +547,22 @@ class Reviews:
             repo.land(name)
         except LandConflict as exc:
             repo.drop_worktree(name)
+            for number in opened.values():
+                self.log.close(number, f"not done: {exc}"[:200])
             return f"Merge failed: {exc}"
         repo.drop_worktree(name)
+        left = [a for a in review["actions"] if a.get("status") == PENDING]
+        if not left:
+            review["status"] = DONE if any(a.get("status") == DONE for a in review["actions"]) else REJECTED
+            review["decided"] = iso()
+            repo.git("branch", "-D", review.get("branch", ""), check=False)
+        self._save(review, f"curator: review {review['id']} answered")
+        server.publish()
+        for action in chosen + refused:
+            done = {DONE: "applied", REJECTED: "rejected"}.get(action["status"], "postponed: the page changed in the meantime")
+            extra = {"commit": action["landed"], "undo": f"memex server undo {action['landed'][:12]}"} if action.get("landed") else {}
+            self.log.close(opened[action["n"]], done, **extra)
         server.sync_out()
-        review["status"] = DONE if landed else REJECTED
-        review["decided"] = iso()
-        write_json(self._path(review["id"]), review)
-        repo.git("branch", "-D", review.get("branch", ""), check=False)
         parts = [f"{len(landed)} action(s) applied", f"{len(refused)} rejected"]
         if conflicts:
             parts.append(f"{len(conflicts)} postponed: the page changed in the meantime")
@@ -435,36 +576,94 @@ class Reviews:
             created = parse_ts(review.get("created"))
             if created and created.timestamp() < limit:
                 review["status"] = EXPIRED
-                write_json(self._path(review["id"]), review)
+                self.log.record("curator", "reject", f"review {review['id']}", "no answer before it expired", "expired")
+                self._save(review, f"curator: review {review['id']} expired")
                 self.repo.git("branch", "-D", review.get("branch", ""), check=False)
+
+
+def undo(server: Server, rev: str) -> str:
+    """Takes back what one commit of an agent did to the pages; the bookkeeping keeps both."""
+    repo, loc = server.repo, i18n.current()
+    with file_lock(server.lock_path, wait=True):
+        blocked = server.begin()
+        if blocked:
+            return f"Not now: {blocked}."
+        try:
+            server.sync_in()
+            try:
+                commit = repo.git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}")
+                author = repo.git("log", "-1", "--format=%an", commit)
+            except CommandError:
+                return f'"{rev}" is not a commit of the wiki.'
+            if author not in ("archivist", "weaver", "curator"):
+                return f'"{rev}" was not made by an agent ({author}): nothing done.'
+            if repo.git("merge-base", commit, "main") != commit:
+                return f'"{rev}" is not part of the wiki.'
+            patch = repo.git_raw("diff", "--binary", "--no-renames", f"{commit}^", commit, "--", *loc.content_dirs)
+            if not patch.strip():
+                return f'"{rev}" changed no page.'
+            title = repo.git("log", "-1", "--format=%s", commit)
+            number = server.decisions.open("you", "undo", title, "asked for", commit=commit)
+            name = "undo"
+            path = repo.new_worktree(name)
+            try:
+                try:
+                    repo.git_raw("apply", "--reverse", "--3way", "--index", "-", cwd=path, input=patch)
+                except CommandError as exc:
+                    server.decisions.close(number, "not done: the pages changed since")
+                    return f"The pages changed since: undo it by hand, or with `memex server restore`. ({str(exc)[-160:]})"
+                server._log(path, loc.roles["restore"], title, [loc.t("log.restored", rev=f"{commit[:12]}^")])
+                index.write(path, load_wiki(path))
+                repo.commit_all(path, f"undo: {title}", "memex")
+                repo.land(name)
+            finally:
+                repo.drop_worktree(name)
+            server.publish()
+            server.decisions.close(number, "undone", commit=repo.head("main"))
+            server.sync_out()
+            return f"Undone: {title}"
+        finally:
+            server.end()
 
 
 def restore(server: Server, relative: str, rev: str = "") -> str:
     """Brings back a deleted page (or a given version of it) from the history."""
-    repo = server.repo
     with file_lock(server.lock_path, wait=True):
-        server.sync_in()
-        if not rev:
-            deleted = repo.last_commit_touching(relative, deleted=True)
-            if deleted:
-                rev = f"{deleted}^"
-            else:
-                return f'"{relative}" was not deleted: give a version with --rev.'
-        content = repo.show(rev, relative)
-        if content is None:
-            return f'"{relative}" not found in version {rev}.'
-        name = "restore"
-        path = repo.new_worktree(name)
-        target = path / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        loc = i18n.current()
-        server._log(path, loc.roles["restore"], relative, [loc.t("log.restored", rev=rev)])
-        index.write(path, load_wiki(path))
-        repo.commit_all(path, f"restore: {relative}", "memex")
+        blocked = server.begin()
+        if blocked:
+            return f"Not now: {blocked}."
         try:
-            repo.land(name)
+            return _restore(server, relative, rev)
         finally:
-            repo.drop_worktree(name)
-        server.sync_out()
-        return f'"{relative}" restored.'
+            server.end()
+
+
+def _restore(server: Server, relative: str, rev: str) -> str:
+    repo = server.repo
+    server.sync_in()
+    if not rev:
+        deleted = repo.last_commit_touching(relative, deleted=True)
+        if deleted:
+            rev = f"{deleted}^"
+        else:
+            return f'"{relative}" was not deleted: give a version with --rev.'
+    content = repo.show(rev, relative)
+    if content is None:
+        return f'"{relative}" not found in version {rev}.'
+    name = "restore"
+    path = repo.new_worktree(name)
+    target = path / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    loc = i18n.current()
+    server._log(path, loc.roles["restore"], relative, [loc.t("log.restored", rev=rev)])
+    index.write(path, load_wiki(path))
+    repo.commit_all(path, f"restore: {relative}", "memex")
+    try:
+        repo.land(name)
+    finally:
+        repo.drop_worktree(name)
+    server.publish()
+    server.decisions.record("you", "undo", relative, f"restored from {rev}", "done")
+    server.sync_out()
+    return f'"{relative}" restored.'

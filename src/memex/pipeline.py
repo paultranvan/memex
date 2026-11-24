@@ -18,6 +18,7 @@ from typing import Any, Optional
 from . import frontmatter, i18n, index, segment as segment_mod
 from .agent import Agent, AgentError, parse_json_reply
 from .config import Config
+from .decisions import DecisionLog
 from .gate import archive_path
 from .lint import lint_wiki, summary as lint_summary
 from .notify import notify
@@ -58,6 +59,7 @@ class Server:
         self.locale = i18n.use_for(self.repo.dir, config.get("MEMEX_LANG"))
         self.vault = Vault(config, self.repo.dir)
         self.agent = Agent(config)
+        self.decisions = DecisionLog(config.state_dir / "decisions.jsonl", config.device)
         self.tz = local_tz(config.get("MEMEX_TZ"))
         self.lock_path = config.state_dir / "pipeline.lock"
         self.failures_path = config.state_dir / "failures.json"
@@ -94,6 +96,17 @@ class Server:
             return frontmatter.split((root / "AGENTS.md").read_text(encoding="utf-8"))[1].strip()
         except OSError:
             return i18n.current().t("glue.no_conventions")
+
+    # ── working with other machines (nothing to do when the wiki lives on this one only) ──
+    def begin(self) -> str:
+        """Before changing the wiki. Returns why it must wait, or an empty string."""
+        return ""
+
+    def publish(self) -> None:
+        """After a change has landed on `main`."""
+
+    def end(self) -> None:
+        """Once the work is finished."""
 
     # ── syncing with the vault ────────────────────────────────────────────
     def sync_in(self) -> list[str]:
@@ -644,8 +657,9 @@ class Server:
     def status(self) -> dict[str, Any]:
         report = lint_wiki(self.config, self.repo.dir) if self.repo.exists() else None
         failures = read_json(self.failures_path, {}) or {}
-        reviews = [r for r in (read_json(p, {}) for p in sorted((self.config.state_dir / "reviews").glob("*.json")))
-                   if r and r.get("status") == "pending"] if (self.config.state_dir / "reviews").is_dir() else []
+        folder = self.repo.dir / ".memex" / "reviews"
+        reviews = [r for r in (read_json(p, {}) for p in sorted(folder.glob("*.json")))
+                   if r and r.get("status") == "pending"] if folder.is_dir() else []
         return {
             "wiki": lint_summary(report) if report else "not initialised",
             "pending": len(self.pending()),
@@ -653,7 +667,7 @@ class Server:
             "failures": failures,
             "quarantined": len(list(self.config.quarantine.glob("*/*.md"))) if self.config.quarantine.is_dir() else 0,
             "pending_review": [r.get("id") for r in reviews],
-            "links_due": (read_json(self.config.state_dir / "curator.json", {}) or {}).get("links_due", []),
+            "links_due": (read_json(self.repo.dir / ".memex" / "curator.json", {}) or {}).get("links_due", []),
             "agent": self.agent.name,
             "agent_unavailable": read_json(self.down_path, None) or "no",
             "sandbox": self.agent.sandbox_state(),
