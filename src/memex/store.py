@@ -28,12 +28,15 @@ from .config import Config
 from .decisions import extends
 from .gate import archive_path
 from .sealed import SealError, hidden_name, load_key, seal, unseal
-from .util import CommandError, atomic_write, eprint, iso, now, parse_ts, read_json, run, write_json
+from .util import CommandError, TooMuch, atomic_write, eprint, iso, now, parse_ts, read_json, run, run_bounded, write_json
 
 KNOWN = "refs/memex/published"
 REVIEWS = "refs/heads/memex/review-"
-LEASE_S = 900
+LEASE_S = 1800
+MAX_ANSWER = 70 * 1024 * 1024
+PIECE = 40 * 1024 * 1024                 # a larger bundle travels in several files
 COMPACT_AFTER = 60
+REPAIR_STEP = 100_000
 
 
 class StoreError(RuntimeError):
@@ -81,9 +84,12 @@ class Store:
         else:
             command = [self.config.get("MEMEX_SSH_CMD") or "ssh", *shlex.split(self.config.get("MEMEX_STORE_SSH_OPTS")), "--", target, remote]
         try:
-            return subprocess.run(command, input=data if data is not None else b"", capture_output=True, timeout=timeout, env=env)
+            code, out, err = run_bounded(command, data or b"", MAX_ANSWER, timeout, env)
+        except TooMuch as exc:
+            raise StoreError("the common store answers too much") from exc
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise StoreError(f"the common store does not answer ({type(exc).__name__})") from exc
+        return subprocess.CompletedProcess(command, code, out, err)
 
     def _fail(self, proc: subprocess.CompletedProcess) -> StoreError:
         return StoreError("common store: " + (proc.stderr.decode("utf-8", "replace").strip()[-200:] or f"exit {proc.returncode}"))
@@ -143,8 +149,8 @@ class Store:
     def acquire(self) -> str:
         """Only a courtesy, to avoid doing the same work twice: what protects the wiki is the check in `publish`."""
         blob = self.get("lease")
-        if blob is not None:
-            lease = self._open_json("lease", blob)
+        lease = self._lease_of(blob)
+        if lease:
             until = parse_ts(lease.get("until"))
             if lease.get("by") != self.config.device and until and 0 < until.timestamp() - time.time() <= LEASE_S + 60:
                 return f"{lease.get('by')} is working on the wiki"
@@ -153,6 +159,13 @@ class Store:
         except Conflict:
             return "another machine is starting to work on the wiki"
         return ""
+
+    def _lease_of(self, blob: Optional[bytes]) -> dict:
+        """A lease that cannot be read protects nothing and must stop nobody."""
+        try:
+            return self._open_json("lease", blob) if blob is not None else {}
+        except StoreError:
+            return {}
 
     def _lease(self, current: Optional[bytes], seconds: int) -> None:
         import datetime as dt
@@ -163,11 +176,11 @@ class Store:
         self._leased = time.time()
 
     def renew(self) -> None:
-        if not self._leased or time.time() - self._leased < LEASE_S / 3:
+        if not self._leased or time.time() - self._leased < LEASE_S / 6:
             return
         try:
             blob = self.get("lease")
-            if blob is not None and self._open_json("lease", blob).get("by") == self.config.device:
+            if self._lease_of(blob).get("by") == self.config.device:
                 self._lease(blob, LEASE_S)
         except StoreError:
             pass
@@ -178,7 +191,7 @@ class Store:
         self._leased = 0.0
         try:
             blob = self.get("lease")
-            if blob is not None and self._open_json("lease", blob).get("by") == self.config.device:
+            if self._lease_of(blob).get("by") == self.config.device:
                 self._lease(blob, 0)
         except StoreError:
             pass
@@ -195,6 +208,7 @@ class Store:
             and isinstance(doc.get("bundles"), list) and all(isinstance(b, str) for b in doc["bundles"])
             and isinstance(doc.get("refs"), dict)
             and all(str(r).startswith(REVIEWS) and _commit(c) for r, c in doc["refs"].items())
+            and isinstance(doc.get("repaired", 0), int)
         )
         if not ok:
             raise StoreError("common store: the head is unreadable")
@@ -219,6 +233,11 @@ class Store:
             self._create()
         if doc["generation"] > known:
             self._fetch(doc, state)
+            if state.get("head") and not self._is_ancestor(state["head"], doc["head"]):
+                if int(doc.get("repaired") or 0) <= known:
+                    raise StoreError("the common store announces a version that does not continue the one known here: nothing taken")
+                # Sealed by a trusted machine that was behind when the server lost the head: what only this machine had is done again.
+                self.redo(state["head"], doc["head"])
         self._align(doc["head"], known == 0)
         if self.repo.head("main") == doc["head"]:        # otherwise a review of ours may still be waiting to be published
             self._refs(doc["refs"])
@@ -227,6 +246,7 @@ class Store:
         write_json(self.state_path, {
             "generation": doc["generation"], "head": doc["head"], "bundles": doc["bundles"],
             "digest": hashlib.sha256(blob).hexdigest() if blob else "", "refs": doc["refs"], "at": iso(),
+            "repaired": int(doc.get("repaired") or 0),
         })
         return doc["head"] != state.get("head")
 
@@ -249,11 +269,15 @@ class Store:
             for name in doc["bundles"]:
                 if name in have:
                     continue
-                blob = self.get(f"bundle/{name}")
-                if blob is None:
-                    raise StoreError("the common store lost a piece of the history: `memex store repair` from a machine that is up to date")
                 path = Path(tmp) / "piece.bundle"
-                path.write_bytes(self._open(f"bundle/{name}", blob))
+                with open(path, "wb") as handle:
+                    for part in _parts(name):
+                        blob = self.get(f"bundle/{part}")
+                        if blob is None:
+                            raise StoreError(
+                                "the common store lost a piece of the history: `memex store repair` from a machine that is up to date"
+                            )
+                        handle.write(self._open(f"bundle/{part}", blob))
                 try:
                     self.repo.git(
                         "-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--force", str(path),
@@ -264,8 +288,33 @@ class Store:
         missing = [c for c in (doc["head"], *doc["refs"].values()) if not self._has(c)]
         if missing:
             raise StoreError("the common store does not hold the version it announces: nothing taken")
-        if state.get("head") and not self._is_ancestor(state["head"], doc["head"]):
-            raise StoreError("the common store announces a version that does not continue the one known here: nothing taken")
+
+    def redo(self, mine: str, theirs: str) -> None:
+        """Puts back in the queue the sessions that only the abandoned version had, and has the vault read again from the common past."""
+        eprint("memex: the common store was repaired from a machine that was behind; what only this machine had is done again.")
+        before, after = self._ledger(mine), self._ledger(theirs)
+        wanted = {i for i, entry in before.items() if i not in after}
+        for item in self.config.archive.rglob("*.md") if wanted and self.config.archive.is_dir() else []:
+            device = item.relative_to(self.config.archive).parts[0]
+            if item.stem.split("_", 1)[-1] in wanted:
+                target = self.config.inbox / device / item.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(item, target)
+        base = self.repo.git("merge-base", mine, theirs, check=False)
+        if base:
+            from .vault import manifest_of
+
+            write_json(self.config.state_dir / "vault-manifest.json", manifest_of(self.repo, base))
+
+    def _ledger(self, commit: str) -> dict:
+        found = {}
+        for line in (self.repo.show(commit, ".memex/ledger.jsonl") or "").splitlines():
+            try:
+                entry = json.loads(line)
+                found[entry["id"]] = entry
+            except (ValueError, KeyError, TypeError):
+                continue
+        return found
 
     def _drop_incoming(self, keep: set) -> None:
         for line in self.repo.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/memex/incoming").splitlines():
@@ -305,30 +354,36 @@ class Store:
         state = self.state()
         return self.repo.head("main") != state.get("head") or self._reviews() != (state.get("refs") or {})
 
-    def publish(self, force: bool = False) -> bool:
+    def publish(self, force: bool = False, state: Optional[dict] = None) -> bool:
         """Makes the local version the common one. Raises Conflict when another machine was faster."""
-        state, head, refs = self.state(), self.repo.head("main"), self._reviews()
+        state, head, refs = state or self.state(), self.repo.head("main"), self._reviews()
         if not force and head == state.get("head") and refs == (state.get("refs") or {}):
             return False
         known = state.get("head") or ""
         if known and not self._is_ancestor(known, head):
             raise StoreError("the local wiki does not continue the published one")
-        generation = int(state.get("generation") or 0) + 1
+        # A repair leaves room for the versions published by machines that are off: it must never take the number of one of them.
+        generation = int(state.get("generation") or 0) + (REPAIR_STEP if force else 1)
+        repaired = generation if force else int(state.get("repaired") or 0)
         bundles = list(state.get("bundles") or [])
         full = force or not known or len(bundles) >= COMPACT_AFTER
-        name = f"{generation:08d}-{secrets.token_hex(8)}"
+        name = f"{generation:09d}-{secrets.token_hex(8)}"
         data = self._bundle(head, refs, "" if full else known, state.get("refs") or {})
         if data is not None:
-            blob = self._seal(f"bundle/{name}", data)
-            self.put(f"bundle/{name}", "absent", blob)
-            bundles = [name] if full else [*bundles, name]
+            count = max((len(data) + PIECE - 1) // PIECE, 1)
+            entry = name if count == 1 else f"{name}:{count}"
+            for number, part in enumerate(_parts(entry)):
+                self.put(f"bundle/{part}", "absent", self._seal(f"bundle/{part}", data[number * PIECE:(number + 1) * PIECE]))
+            bundles = [entry] if full else [*bundles, entry]
         doc = {"generation": generation, "head": head, "bundles": bundles, "refs": refs, "by": self.config.device, "at": iso()}
+        if repaired:
+            doc["repaired"] = repaired         # carried on: whoever comes back later must know that the history was cut
         blob = self._seal_json("head", doc)
         self.put("head", state.get("digest") or "absent", blob)
         self.repo.git("update-ref", KNOWN, head)
         write_json(self.state_path, {
             "generation": generation, "head": head, "bundles": bundles, "digest": hashlib.sha256(blob).hexdigest(),
-            "refs": refs, "at": iso(),
+            "refs": refs, "at": iso(), "repaired": repaired,
         })
         self.renew()
         return True
@@ -372,9 +427,7 @@ class Store:
             except (StoreError, ValueError, TypeError):
                 pass
         state["digest"] = hashlib.sha256(blob).hexdigest() if blob is not None else "absent"
-        state["generation"] = generation + 1     # leaves room for a version published by a machine that is off
-        write_json(self.state_path, state)
-        self.publish(force=True)
+        self.publish(force=True, state=state)     # nothing is remembered here unless the store took it
         (self.config.state_dir / "store-segments.json").unlink(missing_ok=True)
         return f"Published version {self.state()['generation']} from this machine."
 
@@ -392,6 +445,8 @@ class Store:
             device = item.parent.name
             hidden = hidden_name(self.key, device, item.name)
             if hidden not in remote:
+                if self.config.untrusted(device) and not self._worth(item):
+                    continue                      # one line in the journal here: not worth a place in the store
                 doc = {"device": device, "name": item.name, "data": item.read_bytes().decode("utf-8", "replace")}
                 try:
                     self.put(f"seg/{hidden}", "absent", self._seal_json(f"seg/{hidden}", doc))
@@ -413,6 +468,8 @@ class Store:
                 continue
             device, name = str(doc.get("device")), str(doc.get("name"))
             known.add(hidden)
+            if len(known) % 20 == 0:
+                write_json(path, sorted(known))
             if device != segment_mod.safe_token(device) or not segment_mod.valid_name(name) or hidden != hidden_name(self.key, device, name):
                 continue
             places = [self.config.inbox / device / name, archive_path(self.config, device, name), self.config.quarantine / device / name]
@@ -425,6 +482,12 @@ class Store:
             received += 1
         write_json(path, sorted(known))
         return sent, received
+
+    def _worth(self, item: Path) -> bool:
+        try:
+            return segment_mod.load(item).user_chars >= self.config.int("MEMEX_MIN_USER_CHARS")
+        except (ValueError, OSError):
+            return False
 
     # ── decision logs ─────────────────────────────────────────────────────
     def logs(self) -> list[tuple[str, Path]]:
@@ -445,7 +508,11 @@ class Store:
                 data = b""
             entry = f"log/{name}"
             blob = self.get(entry)
-            copy = self._open(entry, blob) if blob is not None else b""
+            try:
+                copy = self._open(entry, blob) if blob is not None else b""
+            except StoreError:
+                problems.append(f"the copy of {path} in the common store is damaged: it is replaced")
+                copy = b""
             if copy == data:
                 continue
             if not extends(copy, data):
@@ -459,9 +526,18 @@ class Store:
         found = {}
         for name in self.list("log"):
             blob = self.get(f"log/{name}")
-            if blob is not None:
-                found[name] = self._open(f"log/{name}", blob)
+            try:
+                if blob is not None:
+                    found[name] = self._open(f"log/{name}", blob)
+            except StoreError as exc:
+                eprint(f"memex: {exc}")
         return found
+
+
+def _parts(entry: str) -> list[str]:
+    """The files that carry one bundle."""
+    name, _, count = entry.partition(":")
+    return [f"{name}.{i}" for i in range(int(count))] if count.isdigit() and 0 < int(count) < 1000 else [name]
 
 
 def _commit(value: Any) -> bool:

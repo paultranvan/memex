@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -18,11 +19,11 @@ from typing import Any, Optional
 from . import frontmatter, i18n, index, segment as segment_mod
 from .agent import Agent, AgentError, parse_json_reply
 from .config import Config
-from .decisions import DecisionLog
+from .decisions import DecisionLog, LogError
 from .gate import archive_path
 from .lint import lint_wiki, summary as lint_summary
 from .notify import notify
-from .pages import Page, load_wiki, parse_page, wikilink
+from .pages import LinkIndex, Page, links, load_wiki, parse_page, wikilink
 from .segment import Segment
 from .store import Conflict, Store, StoreError
 from .util import (
@@ -55,6 +56,39 @@ class Outcome:
     agent: bool = False    # the failure comes from a call to the agent, not from a rejection by the guardrails
 
 
+_MARK = re.compile(rf"(?m)^{i18n.K_UNTRUSTED}[ \t]*:.*\n(?:[ \t]+.*\n)*")
+
+
+def page_marks(text: str) -> set[str]:
+    """The untrusted machines named in a header, in every occurrence of the key."""
+    header = frontmatter.split(text)[0] + "\n"
+    found: set[str] = set()
+    for match in _MARK.finditer(header):
+        found.update(str(v) for v in frontmatter.as_list(frontmatter.parse_header(match.group(0)).get(i18n.K_UNTRUSTED)) if v)
+    return found
+
+
+def without_marks(text: str) -> str:
+    header, body = frontmatter.split(text)
+    if not header:
+        return text
+    return "---\n" + _MARK.sub("", header + "\n") + "---\n\n" + body
+
+
+def _bodies(diff: str) -> str:
+    """A diff without the header lines that the code itself rewrites on every touch."""
+    keep = []
+    for line in diff.splitlines():
+        if not re.match(r"^[-+](?:[a-zà-ÿ_]+:|  - )", line):
+            keep.append(line)
+    return "\n".join(keep)
+
+
+def moved_text(diff: str) -> bool:
+    """Whether a change takes lines away from a page: they may have gone to another one."""
+    return any(line.startswith("-") and not line.startswith("--- ") and line[1:].strip() for line in diff.splitlines())
+
+
 class Server:
     def __init__(self, config: Config):
         self.config = config
@@ -64,6 +98,7 @@ class Server:
         self.agent = Agent(config)
         self.decisions = DecisionLog(config.state_dir / "decisions.jsonl", config.device)
         self.store = Store(config, self.repo, self.decisions)
+        self.agent.before = self.store.renew
         self.tz = local_tz(config.get("MEMEX_TZ"))
         self.lock_path = config.state_dir / "pipeline.lock"
         self.failures_path = config.state_dir / "failures.json"
@@ -76,6 +111,8 @@ class Server:
         for folder in (config.inbox, config.archive, config.extracts, config.quarantine, config.work,
                        config.state_dir, config.logs, config.backups):
             folder.mkdir(parents=True, exist_ok=True)
+        if self.store.enabled and not self.repo.exists():
+            self.store.pull()                  # join the common wiki rather than start another one
         created = self.repo.init(i18n.use_for(self.repo.dir, config.get("MEMEX_LANG")).lang)
         self.locale = i18n.use_for(self.repo.dir, config.get("MEMEX_LANG"))
         if created:
@@ -153,17 +190,13 @@ class Server:
         """Brings back the human edits made in Obsidian and commits them."""
         if not self.repo.is_clean():
             self.repo.reset_main_checkout()
-        manifest = self.vault.snapshot()
         changed = self.vault.import_changes()
         if changed:
             index.write(self.repo.dir, load_wiki(self.repo.dir))
             shown = ", ".join(changed[:5]) + ("…" if len(changed) > 5 else "")
             self.repo.commit_all(self.repo.dir, f"human: edits from Obsidian ({shown})", "human")
-            try:
-                self.publish()
-            except StoreError:
-                self.vault.rewind(manifest)      # the edits are still in the vault: taken again next time
-                raise
+            self.publish()                     # if it fails, the edits are still in the vault: taken again next time
+        self.vault.keep()
         return changed
 
     def sync_out(self) -> None:
@@ -198,12 +231,20 @@ class Server:
         if not path.exists():
             title = loc.t("journal.title", day=day)
             atomic_write(path, frontmatter.dump({"type": loc.type("journal"), loc.k_title: title}, f"# {title}\n\n"))
-        where = seg.project_name or outcome.folder.split("/")[-1] or loc.t("journal.no_project")
+        untrusted = self.config.untrusted(seg.device)
+        if untrusted and outcome.status != "integrated":
+            # Nothing of it was checked: neither its title, nor its summary, nor the name it gives to its project.
+            append_line(path, loc.t(
+                "journal.line", time=local.strftime("%H:%M"), where=loc.t("journal.no_project"), source=seg.source, device=untrusted,
+                text=loc.t("journal.held" if outcome.status == "held" else "journal.unchecked", device=untrusted),
+            ) + f" `{seg.id}`")
+            return
+        where = ("" if untrusted else seg.project_name) or outcome.folder.split("/")[-1] or loc.t("journal.no_project")
         if outcome.folder and f"{outcome.folder}/{outcome.folder.split('/')[-1]}.md" in pages:
             where = wikilink(f"{outcome.folder}/{outcome.folder.split('/')[-1]}.md", outcome.folder.split("/")[-1])
         text = " ".join((outcome.detail or seg.title or loc.t("journal.untitled")).split())
         line = loc.t(
-            "journal.line", time=local.strftime("%H:%M"), where=where, source=seg.source, device=seg.device, text=text,
+            "journal.line", time=local.strftime("%H:%M"), where=where, source=seg.source, device=untrusted or seg.device, text=text,
         )
         if outcome.pages:
             links = ", ".join(wikilink(p, pages[p].title if p in pages else "") for p in outcome.pages[:6])
@@ -218,8 +259,7 @@ class Server:
 
     def marks(self, root: Path, base: str, path: str) -> set[str]:
         """The untrusted machines that fed this page, as of `base`."""
-        text = self.repo.show(base, path, cwd=root)
-        return set(frontmatter.as_list(frontmatter.parse(text)[0].get(i18n.K_UNTRUSTED))) if text else set()
+        return page_marks(self.repo.show(base, path, cwd=root) or "")
 
     def _stamp_pages(
         self, root: Path, paths: list[str], source_id: str = "", untrusted: str = "", spread: tuple = (), base: str = "HEAD",
@@ -247,7 +287,8 @@ class Server:
             updates[loc.k_updated] = today
             text = target.read_text(encoding="utf-8")
             marks = self.marks(root, base, relative) | carried | ({untrusted} if untrusted else set())
-            if marks or i18n.K_UNTRUSTED in page.meta:
+            if marks or page_marks(text):
+                text = without_marks(text)        # an agent may have written the key itself, or twice
                 updates[i18n.K_UNTRUSTED] = sorted(marks)
             stamped = frontmatter.set_keys(text, updates)
             if stamped != text:
@@ -285,9 +326,14 @@ class Server:
         if not seg.project or folder.split("/")[0] not in (loc.projects, loc.topics) or not (root / folder).is_dir():
             return
         mapping = self._projects(root)
+        untrusted = self.config.untrusted(seg.device)
         for key in (seg.project_remote, seg.project):
-            if key:
-                mapping[key] = folder
+            if not key:
+                continue
+            # What an untrusted machine says of its projects may name a new folder, never take the place of another project.
+            if untrusted and (key in mapping or slugify(key.rstrip("/").split("/")[-1]) != slugify(folder.split("/")[-1])):
+                continue
+            mapping[key] = folder
         write_json(root / ".memex" / "projects.json", mapping)
 
     # ── extraction ────────────────────────────────────────────────────────
@@ -395,12 +441,16 @@ class Server:
         chosen = folder or self._folder_of_result(result, verdict.touched)
         outcome = Outcome(seg.id, "integrated", seg.title, chosen, sorted(verdict.touched), summary)
         untrusted = self.config.untrusted(seg.device)
-        self._stamp_pages(path, verdict.touched, seg.id, untrusted, base=base)
         allowed, why = True, summary
         if untrusted:
             from .guard import check
 
             allowed, why = check(self, path, base, seg, untrusted, sorted(verdict.touched), summary)
+        if allowed:
+            diff = self.repo.git_raw("diff", "--cached", "--no-color", "--no-renames", "--unified=0", base, "--", *sorted(verdict.touched), cwd=path)
+            self._stamp_pages(
+                path, verdict.touched, seg.id, untrusted, base=base, spread=tuple(verdict.touched) if moved_text(_bodies(diff)) else (),
+            )
         outcome.entry = self.decisions.open(
             "archivist" if allowed else "guard", "record" if allowed else "hold", seg.title or seg.id, why,
             segment=seg.id, device=untrusted or seg.device, pages=sorted(verdict.touched),
@@ -453,6 +503,11 @@ class Server:
 
     def _record_only(self, seg: Segment, outcome: Outcome) -> None:
         """A segment with nothing to record: one line in the journal, committed straight to the main repository."""
+        if not outcome.entry:
+            outcome.entry = self.decisions.open(
+                "archivist", "silent", seg.title or seg.id, outcome.detail, segment=seg.id,
+                device=self.config.untrusted(seg.device) or seg.device,
+            )
         self._finish(self.repo.dir, seg, outcome, role="archivist")
         self.repo.commit_all(self.repo.dir, f"journal: {seg.title or seg.id} ({outcome.status})", "memex")
 
@@ -486,13 +541,13 @@ class Server:
                 extra["command"] = f"memex server review approve --id {outcome.commit}"
             elif outcome.commit:
                 extra = {"commit": outcome.commit, "undo": f"memex server undo {outcome.commit[:12]}"}
-            self.decisions.close(outcome.entry, {"held": "waits for you"}.get(outcome.status, "integrated"), **extra)
+            said = {"held": "waits for you", "nothing": "nothing to record", "short": "too short to be read", "failed": "failed"}
+            self.decisions.close(outcome.entry, said.get(outcome.status, "integrated"), **extra)
             outcome.entry = 0
-        elif outcome.status in ("nothing", "short", "quarantined"):
+        if outcome.status == "quarantined":
             self.decisions.record(
-                "archivist", "quarantine" if outcome.status == "quarantined" else "silent", seg.title or seg.id, outcome.detail,
-                {"nothing": "nothing to record", "short": "too short to be read"}.get(outcome.status, outcome.status),
-                segment=seg.id, device=self.config.untrusted(seg.device) or seg.device,
+                "archivist", "quarantine", seg.title or seg.id, outcome.detail, "quarantined", segment=seg.id,
+                device=self.config.untrusted(seg.device) or seg.device,
             )
 
     def _archive(self, seg: Segment, quarantine: bool = False) -> None:
@@ -511,7 +566,8 @@ class Server:
             for path in self.config.inbox.glob("*/*.md"):
                 if not path.name.startswith("."):
                     found.append(path)
-        return sorted(found, key=lambda p: p.name)
+        # The machines that are not trusted come last: they choose their dates, not their turn.
+        return sorted(found, key=lambda p: (bool(self.config.untrusted(p.parent.name)), p.name))
 
     # ── a full run ────────────────────────────────────────────────────────
     def run(self) -> int:
@@ -549,8 +605,10 @@ class Server:
                     eprint(f"memex: {exc}")
                     return 1
                 continue
-            except StoreError as exc:
+            except (StoreError, LogError) as exc:
                 eprint(f"memex: {exc}; the run stops, nothing is lost.")
+                if isinstance(exc, LogError):
+                    notify(self.config, "memex: the decision log cannot be written", f"{exc}\nNothing is decided until it can.")
                 return 1
             if self._down:
                 break
@@ -573,13 +631,19 @@ class Server:
         done = self.ledger_ids()
         outcomes: list[Outcome] = []
         budget, batch = config.int("MEMEX_RUN_BUDGET_S"), config.int("MEMEX_BATCH_MAX")
-        left_over = 0
+        left_over = strangers = 0
         for path in self.pending():
             if path.name in failed:
                 continue
             if len(outcomes) >= batch or time.time() - started > budget:
                 left_over += 1
                 continue
+            if self.config.untrusted(path.parent.name):
+                if strangers >= config.int("MEMEX_UNTRUSTED_BATCH"):
+                    failed.add(path.name)        # for this run only: the next one takes them
+                    left_over += 1
+                    continue
+                strangers += 1
             try:
                 seg = segment_mod.load(path)
             except (ValueError, OSError) as exc:
@@ -596,6 +660,12 @@ class Server:
                 continue
             try:
                 outcome = self.process(seg)
+            except LogError:
+                # Nobody is to blame but the log: no failure is counted, and nothing more is decided.
+                self.repo.cleanup_stale()
+                if not self.repo.is_clean():
+                    self.repo.reset_main_checkout()
+                raise
             except Exception as exc:  # one segment must never block the ones after it
                 self.repo.cleanup_stale()
                 if not self.repo.is_clean():
@@ -647,8 +717,8 @@ class Server:
         if not self._down and (any(o.status == "integrated" for o in outcomes) or human):
             try:
                 weaver = self.run_weaver()
-            except StoreError:
-                weaver = "another machine published first, postponed"
+            except (StoreError, LogError):
+                weaver = "not published, postponed"
             except Exception as exc:
                 self.repo.cleanup_stale()
                 weaver = f"internal error ({str(exc)[:120]})"
@@ -793,7 +863,9 @@ class Server:
             return ""
         loc = i18n.current()
         concepts = [p for p in verdict.touched if p.startswith(f"{loc.concepts}/")]
-        self._stamp_pages(path, concepts, spread=tuple(verdict.touched), base=base)
+        for concept in concepts:
+            # A concept page is written from the pages it links to: their marks are its own.
+            self._stamp_pages(path, [concept], spread=tuple(set(self._linked(path, concept)) | set(verdict.touched)), base=base)
         pages = load_wiki(path)
         self._log(
             path, loc.roles["weaver"], loc.t("log.linked", count=len(verdict.touched)),
@@ -819,6 +891,13 @@ class Server:
         self.decisions.close(entry, "linked", commit=commit or "", undo=f"memex server undo {(commit or '')[:12]}")
         created = [p for p in verdict.added if p.startswith(f"{loc.concepts}/")]
         return f"{len(verdict.touched)} page(s) linked" + (f", {len(created)} concept(s) created" if created else "")
+
+    def _linked(self, root: Path, relative: str) -> list[str]:
+        pages = load_wiki(root)
+        if relative not in pages:
+            return []
+        resolve = LinkIndex(list(pages)).resolve
+        return [target for target in (resolve(t) for t, _label in links(pages[relative].body)) if target]
 
     # ── status ────────────────────────────────────────────────────────────
     def status(self) -> dict[str, Any]:

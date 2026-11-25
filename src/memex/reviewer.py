@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import frontmatter, i18n
 from .agent import AgentError, parse_json_reply
-from .pages import load_wiki
+from .pages import LinkIndex, links, load_wiki, unlink
 
 APPLY, ASK = "apply", "ask"
 MAX_DIFF = 60_000
@@ -78,6 +78,42 @@ def compare(before_pages: str, after_pages: str, before_wiki: str, after_wiki: s
     return sorted(lost), sorted(added)
 
 
+_SEE_LINE = re.compile(r"^[-*] \[\[[^\[\]\n]+\]\](?: (?:—|-|:) [^`<>\[\]]{0,160})?$")
+
+
+def strict_links(old: str, new: str, known: LinkIndex) -> str:
+    """Why this is more than a change of links, line by line. Empty when every other character is the same.
+
+    The guardrails compare the text with its spaces collapsed and without the "See also" section, which is enough for an
+    action that a person reads; not for one that nobody does.
+    """
+    loc = i18n.current()
+    old_meta, old_body = frontmatter.parse(old)
+    new_meta, new_body = frontmatter.parse(new)
+    if {k: v for k, v in old_meta.items() if k != loc.k_updated} != {k: v for k, v in new_meta.items() if k != loc.k_updated}:
+        return "the header changes"
+    section = re.compile(r"(?ims)^#{2,3} +" + re.escape(loc.see_also) + r"\b[^\n]*\n(.*?)(?=^#{1,3} |\Z)")
+    old_see = "\n".join(m.group(1) for m in section.finditer(old_body))
+    new_see = "\n".join(m.group(1) for m in section.finditer(new_body))
+    old_text, new_text = (unlink(section.sub("", body)).rstrip().split("\n") for body in (old_body, new_body))
+    if [line.rstrip() for line in old_text] != [line.rstrip() for line in new_text]:
+        return "the text changes"
+    old_lines = [line.rstrip() for line in old_see.split("\n") if line.strip()]
+    new_lines = [line.rstrip() for line in new_see.split("\n") if line.strip()]
+    before = [unlink(line) for line in old_lines]
+    for line in new_lines:
+        if line in old_lines or unlink(line) in before:
+            continue
+        if not _SEE_LINE.match(line) or tokens(re.sub(r"\[\[[^\]]*\]\]", "", line)):
+            return f"a line of “{loc.see_also}” is more than a link: {line[:80]}"
+    after = [unlink(line) for line in new_lines]
+    missing = [line for line in before if line not in after]
+    if missing:
+        return f"a line of “{loc.see_also}” disappears: {missing[0][:80]}"
+    lost = [t for t, _ in links(old_body) if known.resolve(t) is not None and t.lower() not in {x.lower() for x, _ in links(new_body)}]
+    return f"a working link disappears: {lost[0][:80]}" if lost else ""
+
+
 class Reviewer:
     def __init__(self, server):
         self.server, self.config, self.repo = server, server.config, server.repo
@@ -92,11 +128,15 @@ class Reviewer:
     def review(self, action: dict, label: str) -> Verdict:
         """The verdict on one proposed action, from its own commit. Applies nothing."""
         kind = str(action.get("kind"))
+        commit = str(action.get("commit") or "")
+        # What the action is called is the curator's word; what it does is in its commit.
+        if commit and self.repo.git("diff", "--name-only", "--diff-filter=D", "--no-renames", f"{commit}^", commit):
+            return Verdict(ASK, "it deletes a page: always yours to decide")
         if kind == "link":
-            return Verdict(APPLY, "only links changed: the guardrails checked every word of the page")
+            problem = self._beyond_links(commit)
+            return Verdict(ASK, problem) if problem else Verdict(APPLY, "only links changed, checked word by word")
         if kind in self.asks():
             return Verdict(ASK, f"`{kind}` actions are always yours to decide")
-        commit = str(action.get("commit") or "")
         if not commit:
             return Verdict(ASK, "no commit to read")
         name = "reviewer"
@@ -107,6 +147,23 @@ class Reviewer:
             return Verdict(ASK, f"the reviewer could not answer: {str(exc)[:200]}", model=True)
         finally:
             self.repo.drop_worktree(name)
+
+    def _beyond_links(self, commit: str) -> str:
+        """What a `link` action does besides adding links, in words. Empty when it does nothing else."""
+        if not commit:
+            return "no commit to read"
+        loc = i18n.current()
+        known = LinkIndex(self.repo.git("ls-tree", "-r", "--name-only", "-z", f"{commit}^").split("\0"))
+        for line in self.repo.git("diff", "--name-status", "--no-renames", f"{commit}^", commit).splitlines():
+            status, _, path = line.partition("\t")
+            if path.split("/")[0] not in loc.content_dirs:
+                continue
+            if status != "M":
+                return f"{path}: a page appears"
+            problem = strict_links(self.repo.show(f"{commit}^", path) or "", self.repo.show(commit, path) or "", known)
+            if problem:
+                return f"{path}: {problem}"
+        return ""
 
     def _pages(self, commit: str, paths: list[str]) -> str:
         return "\n".join(_text(p, self.repo.show(commit, p) or "") for p in paths)

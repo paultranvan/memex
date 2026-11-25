@@ -27,7 +27,7 @@ def check(server, path: Path, base: str, seg: Segment, device: str, pages: list[
     if len(diff) > MAX_DIFF:
         return False, f"too long to be checked ({len(diff)} characters)"
     request = json.dumps({
-        "device": device, "segment": seg.id, "title": seg.title, "summary": summary, "pages": pages, "diff": diff,
+        "device": device, "segment": seg.id, "title": seg.title, "summary": summary, "project": seg.project_name, "pages": pages, "diff": diff,
     }, ensure_ascii=False)
     proc = None
     try:

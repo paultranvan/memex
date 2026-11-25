@@ -11,14 +11,16 @@ When both sides changed, the human wins.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 from .config import Config
 from .pages import MANAGED_FILES, iter_files
-from .util import atomic_write, read_json, sha256_file, write_json
+from .util import atomic_write, read_json, run, sha256_file, write_json
 
 MAX_IMPORT = 10 * 1024 * 1024
 
@@ -42,11 +44,23 @@ def _digest(path: Path) -> str:
         return ""
 
 
+def manifest_of(repo, commit: str) -> dict[str, str]:
+    """The manifest of a vault that would hold exactly this version."""
+    found = {}
+    for path in repo.git("ls-tree", "-r", "--name-only", "-z", commit).split("\0"):
+        if path and not any(part.startswith(".") for part in path.split("/")):
+            proc = run(["git", "-C", repo.dir, "cat-file", "blob", f"{commit}:{path}"], check=False, binary=True)
+            if proc.returncode == 0:
+                found[path] = hashlib.sha256(proc.stdout).hexdigest()
+    return found
+
+
 class Vault:
     def __init__(self, config: Config, wiki_dir: Path):
         self.dir: Optional[Path] = config.vault_dir
         self.wiki = Path(wiki_dir)
         self.manifest_path = config.state_dir / "vault-manifest.json"
+        self._draft: Optional[dict[str, str]] = None
 
     @property
     def enabled(self) -> bool:
@@ -56,21 +70,13 @@ class Vault:
         data = read_json(self.manifest_path, None)
         return data if isinstance(data, dict) else None
 
-    def snapshot(self) -> Optional[bytes]:
-        try:
-            return self.manifest_path.read_bytes()
-        except OSError:
-            return None
-
-    def rewind(self, manifest: Optional[bytes]) -> None:
-        """Back to the manifest of before an import that could not be kept."""
-        if manifest is None:
-            self.manifest_path.unlink(missing_ok=True)
-        else:
-            atomic_write(self.manifest_path, manifest)
-
     def import_changes(self) -> list[str]:
-        """Vault → wiki. Returns the paths changed in the repository (for the caller to commit)."""
+        """Vault → wiki. Returns the paths changed in the repository, for the caller to commit, then to `keep`.
+
+        The manifest is only written by `keep`, once the edits are really in the wiki (and published): a run that
+        stops in between finds them in the vault again.
+        """
+        self._draft = None
         if not self.enabled:
             return []
         assert self.dir is not None
@@ -89,21 +95,57 @@ class Vault:
         for relative, digest in vault_now.items():
             if relative in MANAGED_FILES or manifest.get(relative) == digest:
                 continue
-            if _digest(self.wiki / relative) == digest:
+            here = _digest(self.wiki / relative)
+            if here == digest:
                 manifest[relative] = digest      # already in the wiki: it came here by the vault's own synchronisation
                 continue
-            if self._copy(self.dir / relative, self.wiki / relative):
+            if here and here != manifest.get(relative) and self._merge(relative, manifest.get(relative, "")):
+                changed.append(relative)         # edited here and changed elsewhere: both
+                manifest[relative] = digest
+            elif self._copy(self.dir / relative, self.wiki / relative):
                 changed.append(relative)
                 manifest[relative] = digest
         for relative in list(manifest):
             if relative not in vault_now and relative not in MANAGED_FILES:
                 target = self.wiki / relative
-                if target.exists():
+                # Deleted by hand, unless the page changed since the deleted version: it then comes back.
+                if target.exists() and _digest(target) == manifest[relative]:
                     target.unlink()
                     changed.append(relative)
                 del manifest[relative]
-        write_json(self.manifest_path, manifest)
+        self._draft = manifest
         return changed
+
+    def keep(self) -> None:
+        """The imported edits are in the wiki."""
+        if self._draft is not None:
+            write_json(self.manifest_path, self._draft)
+            self._draft = None
+
+    def _merge(self, relative: str, base_digest: str) -> bool:
+        """Edit of a page that the wiki changed meanwhile: what both did, and the human's words where they disagree."""
+        base = self._version(relative, base_digest)
+        if base is None:
+            return False
+        with tempfile.TemporaryDirectory(prefix="memex-merge-") as tmp:
+            for name, data in (("ours", (self.dir / relative).read_bytes()), ("base", base), ("theirs", (self.wiki / relative).read_bytes())):
+                Path(tmp, name).write_bytes(data)
+            proc = run(["git", "merge-file", "-p", "--ours", f"{tmp}/ours", f"{tmp}/base", f"{tmp}/theirs"], check=False, binary=True)
+        if proc.returncode != 0 or not proc.stdout:
+            return False
+        atomic_write(self.wiki / relative, proc.stdout)
+        return True
+
+    def _version(self, relative: str, digest: str) -> Optional[bytes]:
+        """The content a digest of the manifest stands for, in the recent history of the page."""
+        if not digest:
+            return None
+        log = run(["git", "-C", self.wiki, "log", "--max-count=60", "--format=%H", "--", relative], check=False)
+        for commit in log.stdout.split():
+            proc = run(["git", "-C", self.wiki, "cat-file", "blob", f"{commit}:{relative}"], check=False, binary=True)
+            if proc.returncode == 0 and hashlib.sha256(proc.stdout).hexdigest() == digest:
+                return proc.stdout
+        return None
 
     def export(self) -> int:
         """Wiki → vault. Returns the number of files written or deleted."""

@@ -68,28 +68,26 @@ class Reviews:
     def migrate(self) -> None:
         """Earlier versions kept the reviews beside the repository."""
         old_dir, old_marker = self.config.state_dir / "reviews", self.config.state_dir / "curator.json"
-        moved = False
-        for source in sorted(old_dir.glob("*.json")) if old_dir.is_dir() else []:
+        sources = sorted(old_dir.glob("*.json")) if old_dir.is_dir() else []
+        for source in sources:
             if not self._path(source.stem).exists():
                 write_json(self._path(source.stem), read_json(source, {}))
-            source.unlink()
-            moved = True
-        if old_marker.exists():
-            if not self.marker.exists():
-                write_json(self.marker, read_json(old_marker, {}) or {})
-            old_marker.unlink()
-            moved = True
-        if moved:
+        if old_marker.exists() and not self.marker.exists():
+            write_json(self.marker, read_json(old_marker, {}) or {})
+        if sources or old_marker.exists():
             self.repo.commit_all(self.repo.dir, "curator: state moved into the wiki repository", "memex")
+            self.server.publish()
+            for source in [*sources, old_marker]:         # only once the copy is safe
+                source.unlink(missing_ok=True)
 
     def _save(self, review: dict, message: str) -> None:
         write_json(self._path(review["id"]), review)
         self.repo.commit_all(self.repo.dir, message, "curator")
 
     def all(self) -> list[dict]:
-        if not self.dir.is_dir():
-            return []
-        return [r for r in (read_json(p, None) for p in sorted(self.dir.glob("*.json"))) if isinstance(r, dict)]
+        found = {p.stem: p for p in (self.config.state_dir / "reviews").glob("*.json")}      # not moved yet
+        found.update({p.stem: p for p in self.dir.glob("*.json")})
+        return [r for r in (read_json(found[name], None) for name in sorted(found)) if isinstance(r, dict)]
 
     def pending(self) -> Optional[dict]:
         """The curator's waiting review. The held sessions are answered one by one, and block nothing."""
@@ -120,10 +118,10 @@ class Reviews:
 
     def get(self, review_id: str = "") -> Optional[dict]:
         if not review_id:
-            return self.pending() or next(iter(self.held()), None)
+            return self.pending()
         if not REVIEW_ID.match(review_id):
             return None
-        return read_json(self._path(review_id), None)
+        return next((r for r in self.all() if r.get("id") == review_id), None)
 
     def refused(self, root: Path) -> list[dict]:
         items = []
@@ -410,7 +408,6 @@ class Reviews:
         self._save(review, f"curator: review {review_id} proposed")
         summary = ""
         if self.reviewer.enabled and proposals:
-            self.examine(review)
             summary = self._settle(review)
         server.publish()
         server.sync_out()
@@ -429,32 +426,47 @@ class Reviews:
     def examine(self, review: dict, save: bool = True) -> dict:
         """The reviewer's verdict on every waiting action, kept in the review. Applies nothing."""
         for action in review["actions"]:
-            if action.get("status") != PENDING:
-                continue
-            verdict = self.reviewer.review(action, f"review-{review['id']}-a{action['n']}")
-            action["verdict"] = {"decision": verdict.decision, "why": verdict.why, "model": verdict.model}
+            if action.get("status") == PENDING:
+                self._judge(review, action)
         if save:
             self._save(review, f"reviewer: review {review['id']} read")
         return review
 
+    def _judge(self, review: dict, action: dict) -> None:
+        """Judged as it would land on the wiki of now, alone: the branch also holds the actions before it, which may never land."""
+        name = "try-action"
+        path = self.repo.new_worktree(name)
+        try:
+            self.repo.git("cherry-pick", "--allow-empty", "--keep-redundant-commits", action["commit"], cwd=path, author="curator")
+            picked = self.repo.head("HEAD", cwd=path)
+        except CommandError:
+            self.repo.git("cherry-pick", "--abort", cwd=path, check=False)
+            action["verdict"] = {"decision": "ask", "why": "the pages changed since, or it depends on another action", "model": False}
+            return
+        finally:
+            self.repo.drop_worktree(name)
+        verdict = self.reviewer.review({**action, "commit": picked}, f"review-{review['id']}-a{action['n']}")
+        action["verdict"] = {"decision": verdict.decision, "why": verdict.why, "model": verdict.model}
+
     def _settle(self, review: dict) -> str:
         """Applies what the reviewer found harmless; the rest keeps waiting for the person."""
-        chosen = []
-        for action in review["actions"]:
+        applied = 0
+        for action in list(review["actions"]):
             if action.get("status") != PENDING:
                 continue
+            self._judge(review, action)
             verdict = action.get("verdict") or {}
             if verdict.get("decision") == APPLY:
-                chosen.append(action["n"])
-            else:
+                self._decide(review["id"], only=[action["n"]], skip=None, reject_all=False, actor="reviewer", keep=True, into=review)
+                applied += action.get("status") == DONE
+            if action.get("status") == PENDING:
                 self.log.record(
                     "reviewer", "hold", f"[{action['kind']}] {action['title']}", verdict.get("why", ""), "waits for you",
                     review=review["id"], number=action["n"], pages=action.get("pages", []),
                     command=f"memex server review approve --id {review['id']} --only {action['n']}",
                 )
-        if not chosen:
-            return ""
-        return self._decide(review["id"], only=chosen, skip=None, reject_all=False, actor="reviewer", keep=True, into=review)
+        self._save(review, f"reviewer: review {review['id']} read")
+        return f"{applied} action(s) applied by the reviewer" if applied else ""
 
     def remind(self, review: dict, blocked: bool = False) -> None:
         """A review is announced once; it is easily missed. At most one reminder a day."""
@@ -503,7 +515,23 @@ class Reviews:
         lines.extend(f"\n⚠ {warning}" for warning in review.get("warnings", []))
         if review.get("status") == PENDING:
             lines.append('\nAnswer "ok", "ok except 2" or "no".')
-        return "\n".join(lines)
+        # Titles and reasons may come from elsewhere: nothing in them may steer a terminal.
+        return "\n".join("".join(c if c.isprintable() else " " for c in line) for text in lines for line in text.split("\n"))
+
+    def _both(self, path: Path, commit: str) -> bool:
+        """The same page changed on both sides: keeps the lines of both, when git can."""
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("w", suffix=".attributes") as attributes:
+            attributes.write("*.md merge=union\n")
+            attributes.flush()
+            try:
+                self.repo.git("-c", f"core.attributesFile={attributes.name}", "cherry-pick", "--allow-empty", commit, cwd=path, author="curator")
+                return True
+            except CommandError:
+                self.repo.git("cherry-pick", "--abort", cwd=path, check=False)
+                self.repo.git("reset", "--quiet", "--hard", "HEAD", cwd=path)
+                return False
 
     # ── approval ──────────────────────────────────────────────────────────
     def decide(
@@ -560,8 +588,18 @@ class Reviews:
             except CommandError:
                 repo.git("cherry-pick", "--abort", cwd=path, check=False)
                 repo.git("reset", "--quiet", "--hard", "HEAD", cwd=path)
-                action["status"] = "conflict"
-                conflicts.append(action)
+                if action["kind"] == SESSION and self._both(path, action["commit"]):
+                    action["status"], action["by"] = DONE, actor
+                    action["landed"] = repo.head("HEAD", cwd=path)
+                    landed.append(action)
+                elif action["kind"] == SESSION:
+                    conflicts.append(action)          # a session is not proposed again: it keeps waiting
+                else:
+                    action["status"] = "conflict"
+                    conflicts.append(action)
+        for action in landed:
+            if action["kind"] == SESSION:
+                server._stamp_pages(path, action.get("pages", []), review.get("segment", ""), review.get("device", ""), base=f"{action['landed']}^")
         for action in refused:
             action["status"] = REJECTED
             append_line(path / ".memex" / "refusals.jsonl", json.dumps({
@@ -590,22 +628,22 @@ class Reviews:
             review["status"] = DONE if any(a.get("status") == DONE for a in review["actions"]) else REJECTED
             review["decided"] = iso()
         self._save(review, f"curator: review {review['id']} answered")
+        if not left:
+            repo.git("branch", "-D", review.get("branch", ""), check=False)
         try:
             server.publish()
         except StoreError as exc:
             for number in opened.values():
                 self.log.close(number, f"not done: {exc}"[:200])
             raise
-        if not left:
-            repo.git("branch", "-D", review.get("branch", ""), check=False)
         for action in chosen + refused:
-            done = {DONE: "applied", REJECTED: "rejected"}.get(action["status"], "postponed: the page changed in the meantime")
+            done = {DONE: "applied", REJECTED: "rejected"}.get(action["status"], "not done: the page changed in the meantime")
             extra = {"commit": action["landed"], "undo": f"memex server undo {action['landed'][:12]}"} if action.get("landed") else {}
             self.log.close(opened[action["n"]], done, **extra)
         server.sync_out()
         parts = [f"{len(landed)} action(s) applied", f"{len(refused)} rejected"]
         if conflicts:
-            parts.append(f"{len(conflicts)} postponed: the page changed in the meantime")
+            parts.append(f"{len(conflicts)} not done: the page changed in the meantime")
         return "Review " + review["id"] + ": " + ", ".join(parts) + "."
 
     def expire(self) -> None:
@@ -617,8 +655,8 @@ class Reviews:
             if created and created.timestamp() < limit:
                 review["status"] = EXPIRED
                 self.log.record("curator", "reject", f"review {review['id']}", "no answer before it expired", "expired")
-                self._save(review, f"curator: review {review['id']} expired")
                 self.repo.git("branch", "-D", review.get("branch", ""), check=False)
+                self._save(review, f"curator: review {review['id']} expired")
 
 
 def undo(server: Server, rev: str) -> str:

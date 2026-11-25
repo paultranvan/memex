@@ -331,8 +331,11 @@ read none of it (`MEMEX_STORE`).
   second throws its run away (kept under `refs/memex/discarded/`), takes the new version, and does its
   segment again. Nothing reaches the Obsidian vault before it is published.
 - **No way back.** A machine refuses a version with a lower number, or that does not continue the one it
-  knows. The server can lose or refuse; `memex store repair` publishes a machine's copy again. A
+  knows. The server can lose or refuse; `memex store repair` publishes a machine's copy again, and says
+  so inside the sealed head: a machine that knew a later version then does again what only it had. A
   machine that joins for the first time believes what it is given.
+- **Edits in Obsidian** are merged line by line with what the other machines wrote meanwhile; where both
+  changed the same lines, yours stay. They are considered taken only once published.
 - **Offline**, nothing is processed and nothing is lost: segments and Obsidian edits wait.
 - **What leaks**: the names of the machines, sizes, and when they work.
 - A lost or stolen machine: remove its SSH key from the server, make a new shared key, publish again.
@@ -345,8 +348,9 @@ A machine exposed to the internet may feed the wiki without being able to reach 
 1. It captures its sessions and keeps them (no server configured). Trusted machines fetch them over
    SSH, through a forced command (`memex outbox`); it connects to nobody.
 2. What comes back is text that an attacker may have written: names are imposed, identifiers are
-   prefixed (it can neither pass for another machine's session nor hide it), secrets are redacted
-   again, sizes are bounded. The origin travels with the segment, whatever the settings of the machine
+   prefixed (it can neither pass for another machine's session nor hide it), dates are bounded, secrets
+   are redacted again, in a process of its own with little time and memory. It comes after the trusted
+   machines in the queue, with a quota per run and per day. The origin travels with the segment, whatever the settings of the machine
    that processes it.
 3. Before entering the wiki, the change goes to `MEMEX_GUARD_CMD`, an outside check. No command, no
    clear answer, a failure: the change waits for you, like a review (`memex server review show`), and
@@ -677,6 +681,8 @@ written by two models do not merge: one starts again).
 
 **2026-11-25** (several machines, reviewer, untrusted sessions):
 
+- Two independent reviews of the code by another agent (see `tests/test_hostile.py`: one test per
+  finding of the first one).
 - Automated tests: two machines writing at the same time, publishing race, offline, joining, a hostile
   server (past brought back, head lost or made up, files swapped, pieces damaged), a hostile untrusted
   machine (forged names, archives and headers), the guard failing in every way, the decision log.

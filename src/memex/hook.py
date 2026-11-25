@@ -61,7 +61,8 @@ def related_block(pages: dict[str, Page], folder: str, count: int, budget: int) 
         text = page.summary or page.title
         if len(text) > RELATED_SUMMARY:
             text = text[:RELATED_SUMMARY].rsplit(" ", 1)[0] + "…"
-        line = f"- `{page.path}` — {text}"
+        marked = " (partly from a machine that is not trusted)" if frontmatter.as_list(page.meta.get(i18n.K_UNTRUSTED)) else ""
+        line = f"- `{page.path}`{marked} — {text}"
         if size + len(line) + 1 > budget:
             break
         lines.append(line)

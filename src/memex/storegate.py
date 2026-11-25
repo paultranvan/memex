@@ -9,7 +9,7 @@ server. It is the only thing a machine's SSH key may run there:
 It keeps opaque files. It can refuse, lose or give back an old one; it cannot
 read them, and what it would make up is rejected by the machines. Two kinds:
 
-  - `seg/…` and `bundle/…`: written once, never replaced;
+  - `seg/…` and `bundle/…`: written once, never replaced (a large bundle comes in several files);
   - `head`, `lease`, `log/…`: replaced only by someone who knows the digest of
     the current content, so that two machines never overwrite each other.
 
@@ -79,7 +79,8 @@ def put(root: Path, name: str, expected: str, stream, limit: int = MAX_TOTAL) ->
         current = _digest(target)
         if current != expected:
             raise Refused("conflict " + current)
-        if total(root) + len(data) > limit:
+        # Segments stop before the rest: a flood of them must not prevent the wiki itself from being published.
+        if total(root) + len(data) > (limit * 3 // 4 if name.startswith("seg/") else limit):
             raise Refused("the store is full")
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if name == "head" and current != "absent":

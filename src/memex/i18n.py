@@ -107,6 +107,7 @@ EN = Locale(
         "journal.untitled": "untitled session",
         "journal.short": "short session: {title}",
         "journal.held": "session from `{device}`, waiting for your answer",
+        "journal.unchecked": "session from `{device}`, nothing recorded",
         "journal.no_title": "untitled",
         "name.untitled": "untitled",
         # ── assembled into the agents' prompts ──
@@ -198,6 +199,7 @@ FR = Locale(
         "journal.untitled": "session sans titre",
         "journal.short": "session courte : {title}",
         "journal.held": "session de `{device}`, en attente de ta réponse",
+        "journal.unchecked": "session de `{device}`, rien à retenir",
         "journal.no_title": "sans titre",
         "name.untitled": "sans-titre",
         # ── assembled into the agents' prompts ──

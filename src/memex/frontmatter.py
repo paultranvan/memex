@@ -9,7 +9,7 @@ import json
 import re
 from typing import Any
 
-_KEY = re.compile(r"^([A-Za-zÀ-ÿ_][\wÀ-ÿ .-]*?)\s*:\s?(.*)$")
+_KEY = re.compile(r"^([A-Za-zÀ-ÿ_][\wÀ-ÿ .-]{0,80}?)\s{0,8}:\s?(.*)$")
 _PLAIN = re.compile(r"^[A-Za-zÀ-ÿ0-9_][A-Za-zÀ-ÿ0-9 _./()'’+@%&=!?-]*$")
 _RESERVED = {"true", "false", "null", "yes", "no", "on", "off", "~", ""}
 

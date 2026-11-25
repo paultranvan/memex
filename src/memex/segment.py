@@ -131,6 +131,13 @@ def valid_name(name: str) -> bool:
     return bool(_NAME.match(name)) and not name.startswith(".")
 
 
+def _int(value: Any) -> int:
+    try:
+        return int(value or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
 def load(path: Path) -> Segment:
     text = Path(path).read_text(encoding="utf-8")
     head, body = frontmatter.parse(text)
@@ -158,7 +165,7 @@ def load(path: Path) -> Segment:
         source=safe_token(head.get("source"), "unknown"),
         device=safe_token(head.get("device"), "unknown"),
         session=safe_token(head.get("session"), "unknown"),
-        seq=int(head.get("seq") or 1),
+        seq=_int(head.get("seq")),
         messages=messages,
         started=started,
         ended=parse_ts(head.get("ended")) or started,

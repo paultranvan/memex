@@ -49,13 +49,25 @@ def _clean(value: Any) -> Any:
     return _clean(str(value))
 
 
+class LogError(OSError):
+    """The log cannot be written: whoever wanted to decide must stop."""
+
+
 class DecisionLog:
     def __init__(self, path: Path, host: str):
         self.path, self.host = Path(path), host
 
     # ── writing ───────────────────────────────────────────────────────────
     def _append(self, entry: dict) -> int:
-        """Raises OSError when it cannot be written: the caller must then not act."""
+        """Raises LogError when it cannot be written: the caller must then not act."""
+        try:
+            return self._write(entry)
+        except LogError:
+            raise
+        except (OSError, ValueError, KeyError) as exc:
+            raise LogError(f"the decision log cannot be written ({self.path}): {exc}") from exc
+
+    def _write(self, entry: dict) -> int:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "r+b") as handle:
@@ -124,7 +136,9 @@ def _last_line(handle) -> Optional[dict]:
             continue
         if isinstance(value, dict) and "seq" in value and "hash" in value:
             return value
-    raise OSError("the decision log is unreadable: nothing can be added to it")
+    if size <= block and tail.count(b"\n") == 0:
+        return None                # the very first write was cut short: there is nothing before it to continue
+    raise LogError("the decision log is unreadable: nothing can be added to it")
 
 
 def read(path: Path) -> Iterator[dict]:

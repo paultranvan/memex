@@ -87,6 +87,7 @@ DEFAULTS: dict[str, str] = {
     "MEMEX_COLLECT": "",
     "MEMEX_COLLECT_SSH_OPTS": "-o BatchMode=yes -o ConnectTimeout=6 -o ForwardAgent=no",
     "MEMEX_UNTRUSTED": "",
+    "MEMEX_UNTRUSTED_BATCH": "15",
     "MEMEX_GUARD_CMD": "",
     "MEMEX_GUARD_TIMEOUT_S": "400",
 }

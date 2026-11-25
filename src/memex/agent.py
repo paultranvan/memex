@@ -62,6 +62,11 @@ ARGV_LIMIT = 120_000
 PROBE_TOKEN = "memex-ok"
 
 
+# Folders of the account that no agent has a reason to see.
+HIDDEN = (".ssh", ".gnupg", ".config/memex", ".config/fleet", ".config/Bitwarden CLI", ".config/gh", ".password-store",
+          ".local/share/keyrings", ".local/state/fleet", ".aws", ".kube")
+
+
 class AgentError(RuntimeError):
     pass
 
@@ -79,6 +84,7 @@ class Agent:
         self.config = config
         self.name = (config.get("MEMEX_AGENT") or "hermes").strip().lower()
         self.timeout = config.int("MEMEX_AGENT_TIMEOUT_S")
+        self.before = None                 # called before each call: a long run must keep its place among the machines
 
     def command(self, kind: str) -> str:
         override = self.config.get(f"MEMEX_AGENT_{kind.upper()}_CMD").strip()
@@ -117,9 +123,13 @@ class Agent:
             path = home / name
             if path.exists():
                 args += ["--bind", str(path), str(path)]
-        for name in (".ssh", ".gnupg"):
+        for name in HIDDEN:
             if (home / name).is_dir():
                 args += ["--tmpfs", str(home / name)]
+        # The key of the common store, wherever it is: an agent reads text that others wrote, and its pages leave this machine.
+        key = self.config.path_value("MEMEX_STORE_KEY_FILE")
+        if key.is_file() and not any(str(key).startswith(str(home / name) + "/") for name in HIDDEN):
+            args += ["--ro-bind", "/dev/null", str(key)]
         args += ["--bind", str(tmp), str(tmp)]
         args += ["--bind" if kind == "edit" else "--ro-bind", str(cwd), str(cwd), "--chdir", str(cwd)]
         return args
@@ -168,6 +178,8 @@ class Agent:
     def run(
         self, kind: str, prompt: str, cwd: Path, label: str = "", timeout: Optional[int] = None, role: str = "",
     ) -> AgentResult:
+        if self.before is not None:
+            self.before()
         if not prompt.startswith(PIPELINE_SENTINEL):
             prompt = f"{PIPELINE_SENTINEL}\n{prompt}"
         command = self.command(kind)

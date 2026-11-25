@@ -155,6 +155,60 @@ def run(
     return proc
 
 
+class TooMuch(OSError):
+    """A program answered more than it may."""
+
+
+def run_bounded(cmd: Sequence[str], data: bytes, limit: int, timeout: float, env: Optional[dict] = None) -> tuple[int, bytes, bytes]:
+    """Runs a command that talks to a machine that may be hostile: what it answers is read up to a limit, then it is stopped."""
+    import threading
+
+    proc = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    errors: list[bytes] = []
+
+    def feed() -> None:
+        try:
+            proc.stdin.write(data)
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    def drain() -> None:
+        errors.append(proc.stderr.read(20_000))
+        while proc.stderr.read(65_536):
+            pass
+
+    timer = threading.Timer(timeout, proc.kill)
+    threads = [threading.Thread(target=feed, daemon=True), threading.Thread(target=drain, daemon=True)]
+    timer.start()
+    try:
+        for thread in threads:
+            thread.start()
+        out = proc.stdout.read(limit + 1)
+        if len(out) > limit:
+            raise TooMuch("the answer is too large")
+        code = proc.wait()
+        threads[1].join(5)
+        if not timer.is_alive() and code < 0:
+            raise subprocess.TimeoutExpired(cmd[0], timeout)
+        return code, out, b"".join(errors)
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for thread in threads:
+            thread.join(5)
+        for stream in (proc.stdout, proc.stderr, proc.stdin):
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+
+
+def plain(text: Any, limit: int = 200) -> str:
+    """One line of printable characters: what comes from elsewhere must not steer a terminal."""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())[:limit]
+
+
 def slugify(text: str, fallback: str = "x") -> str:
     norm = unicodedata.normalize("NFKD", text or "")
     norm = "".join(ch for ch in norm if not unicodedata.combining(ch)).lower()

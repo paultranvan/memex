@@ -62,6 +62,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--only", choices=["claude", "codex"], default="")
 
     sub.add_parser("outbox", help="entry point of the trusted machines' key, on a machine that is not trusted")
+    p = sub.add_parser("accept-segment")      # started by the collection itself
+    p.add_argument("name")
     p = sub.add_parser("store", help="the common store, for several trusted machines on the same wiki")
     p.add_argument("action", choices=["new-key", "check", "repair"])
 
@@ -223,9 +225,6 @@ def _cmd_server(config: Config, args: argparse.Namespace) -> int:
         from .util import file_lock
 
         reviews = Reviews(server)
-        if reviews.outdated():
-            with file_lock(server.lock_path, wait=True):
-                reviews.migrate()
         if args.action == "list":
             for review in reviews.all():
                 print(f"{review['id']}  {review.get('status')}  {len(review.get('actions', []))} action(s)")
@@ -233,6 +232,9 @@ def _cmd_server(config: Config, args: argparse.Namespace) -> int:
         if args.action == "show":
             review = reviews.get(args.id)
             print(reviews.format(review) if review else "No pending review.")
+            for item in reviews.held() if not args.id else []:
+                print(f"\nHeld: {item['id']} — {reviews.format({**item, 'status': 'held'}).splitlines()[2]}")
+                print(f"  memex server review show --id {item['id']}")
             return 0
         if args.action == "examine":          # the reviewer's verdicts, without applying anything
             review = reviews.get(args.id)
@@ -453,6 +455,10 @@ def _main(argv: list[str] | None = None) -> int:
             lines += integrate.codex(config, binary, install)
         print("\n".join(lines))
         return 0
+    if command == "accept-segment":
+        from . import collect
+
+        return collect.accept_main(config, args.name, sys.stdin.buffer.read(1 << 20))
     if command == "outbox":
         from . import outbox
 
