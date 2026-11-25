@@ -442,13 +442,14 @@ class VaultSync(Sandbox):
         (self.vault / "Topics/A/A.md").write_text("v3 human")
         self.assertEqual(self.sync.import_changes(), ["Topics/A/A.md"])
         self.assertEqual(page.read_text(), "v3 human")
-        # both edit: the export does not overwrite, the next import sides with the human
+        # both edit: the export does not overwrite, the next import keeps both, the human first
         page.write_text("v4 agent")
         (self.vault / "Topics/A/A.md").write_text("v4 human")
         self.sync.export()
         self.assertEqual((self.vault / "Topics/A/A.md").read_text(), "v4 human")
         self.sync.import_changes()
-        self.assertEqual(page.read_text(), "v4 human")
+        self.sync.keep()
+        self.assertEqual(page.read_text().split("\n")[:2], ["v4 human", "v4 agent"])
         # deletion on the wiki side: propagated; hidden files of the vault: ignored
         (self.vault / ".obsidian").mkdir()
         (self.vault / ".obsidian/app.json").write_text("{}")

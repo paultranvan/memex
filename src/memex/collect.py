@@ -13,6 +13,7 @@ import io
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import tarfile
@@ -35,6 +36,8 @@ MAX_BYTES = 20 * 1024 * 1024
 MAX_WAITING = 500
 PER_DAY = 300
 ACCEPT_S = 10
+STORED, KNOWN, REFUSED, UNSURE = 0, 10, 11, 12
+MAX_TRIES = 6
 BUDGET_S = 120
 
 
@@ -84,20 +87,21 @@ def fetch(config: Config, name: str, host: str) -> tuple[int, int]:
                 if not member.isreg() or not segment_mod.valid_name(member.name):
                     refused += 1
                     continue
-                taken.append(member.name)            # acknowledged even when refused: it would come back for ever
                 size += member.size
                 if member.size > MAX_FILE or size > MAX_BYTES:
+                    taken.append(member.name)        # acknowledged even when refused: it would come back for ever
                     refused += 1
                     continue
                 handle = archive.extractfile(member)
-                try:
-                    result = _accept_apart(config, name, handle.read() if handle else b"")
-                except subprocess.TimeoutExpired:
-                    slow, result = slow + 1, None
-                if result is None:
+                result = _accept_apart(config, name, handle.read() if handle else b"")
+                if result == UNSURE and quota.tries(member.name) < MAX_TRIES:
+                    slow += 1                        # the fault may be ours (disk full, machine asleep): it stays there for now
+                    continue
+                taken.append(member.name)
+                if result in (REFUSED, UNSURE):
                     refused += 1
                 else:
-                    stored += int(result)
+                    stored += result == STORED
                     quota.use()
     finally:
         # Also when the archive breaks in the middle: what was read is acknowledged, and does not come back.
@@ -121,33 +125,53 @@ class _Quota:
 
     def use(self) -> None:
         self.count += 1
-        write_json(self.path, {**self.data, self.name: {"day": self.day, "count": self.count}})
+        self._save()
+
+    def tries(self, member: str) -> int:
+        """How many times this file could not be read, this one included."""
+        failed = self.data.setdefault("failed", {})
+        key = f"{self.name}/{member}"
+        failed[key] = int(failed.get(key, 0)) + 1
+        self.data["failed"] = dict(list(failed.items())[-200:])
+        self._save()
+        return failed[key]
+
+    def _save(self) -> None:
+        self.data[self.name] = {"day": self.day, "count": self.count}
+        write_json(self.path, self.data)
 
 
-def _accept_apart(config: Config, name: str, data: bytes) -> Optional[bool]:
+def _accept_apart(config: Config, name: str, data: bytes) -> int:
     """In a process of its own, with little time and memory: a text written to be slow to read stops there."""
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}
     if config.path:
         env["MEMEX_CONFIG"] = str(config.path)
-    proc = subprocess.run(
-        [sys.executable, "-m", "memex", "accept-segment", name], input=data, capture_output=True, timeout=ACCEPT_S, env=env,
-    )
-    return {0: True, 10: False}.get(proc.returncode)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "memex", "accept-segment", name], input=data, capture_output=True, timeout=ACCEPT_S * 4, env=env,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return UNSURE
+    if proc.returncode in (-signal.SIGXCPU, -signal.SIGKILL):
+        return REFUSED                            # out of processor time: the text itself is at fault
+    return proc.returncode if proc.returncode in (STORED, KNOWN, REFUSED) else UNSURE
 
 
 def accept_main(config: Config, name: str, data: bytes) -> int:
-    """`memex accept-segment`: 0 stored, 10 already here, 11 refused."""
+    """`memex accept-segment`. Refusing is final, so it is only said of the text, never of what happens around it."""
     import resource
 
-    resource.setrlimit(resource.RLIMIT_CPU, (ACCEPT_S, ACCEPT_S))
+    resource.setrlimit(resource.RLIMIT_CPU, (ACCEPT_S, ACCEPT_S + 2))
     resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
     if segment_mod.safe_token(name) != name:
-        return 11
+        return REFUSED
     try:
         result = accept(config, name, UNTRUSTED + name, data)
+    except (OSError, MemoryError):
+        return UNSURE
     except Exception:
-        return 11
-    return 11 if result is None else 0 if result else 10
+        return REFUSED
+    return REFUSED if result is None else STORED if result else KNOWN
 
 
 def accept(config: Config, name: str, device: str, data: bytes) -> Optional[bool]:
@@ -157,7 +181,10 @@ def accept(config: Config, name: str, device: str, data: bytes) -> Optional[bool
     with tempfile.TemporaryDirectory(prefix="memex-collect-") as tmp:
         path = Path(tmp) / "segment.md"
         path.write_bytes(data)
-        seg = segment_mod.load(path)
+        try:
+            seg = segment_mod.load(path)
+        except (ValueError, OverflowError):
+            return None
     if not seg.user_chars:
         return None                               # nobody spoke: it could only fill the store
     redact = Redactor(config.list("MEMEX_REDACT_EXTRA"), config.bool("MEMEX_REDACT_EMAILS"))

@@ -10,14 +10,11 @@ from typing import Iterable
 
 MASK = "[REDACTED]"
 
-_SECRET_KEY = r"[A-Za-z0-9_.-]{0,60}(?:passw(?:or)?d|passphrase|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?key|client[_-]?secret|auth[_-]?key)[A-Za-z0-9_.-]{0,60}"
+_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----")
+_KEY_END = re.compile(r"-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----")
+_SECRET_KEY = r"(?:passw(?:or)?d|passphrase|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?key|client[_-]?secret|auth[_-]?key)[A-Za-z0-9_.-]{0,60}"
 
 _RULES: list[tuple[str, re.Pattern, str]] = [
-    (
-        "private-key",
-        re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.{0,20000}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----", re.S),
-        MASK,
-    ),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}"), MASK),
     ("api-key", re.compile(r"\b(?:sk|rk|pk)-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}"), MASK),
     ("stripe", re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), MASK),
@@ -38,7 +35,7 @@ _RULES: list[tuple[str, re.Pattern, str]] = [
     ("bearer", re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{20,}"), r"\1" + MASK),
     (
         "assignment",
-        re.compile(r"(?i)(?<![A-Za-z0-9_.-])(" + _SECRET_KEY + r")(\"?\s*[:=]\s*)(\"[^\"\n]{4,}\"|'[^'\n]{4,}'|[^\s\"',;)}\]]{6,})"),
+        re.compile(r"(?i)(" + _SECRET_KEY + r")(\"?\s*[:=]\s*)(\"[^\"\n]{4,}\"|'[^'\n]{4,}'|[^\s\"',;)}\]]{6,})"),
         r"\1\2" + MASK,
     ),
     ("iban", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b"), "[IBAN]"),
@@ -63,11 +60,27 @@ class Redactor:
     def __call__(self, text: str) -> str:
         if not text:
             return text
+        text = self._private_keys(text)
         for name, pattern, replacement in self.rules:
             text, count = pattern.subn(replacement, text)
             if count:
                 self.hits[name] = self.hits.get(name, 0) + count
         return text
+
+    def _private_keys(self, text: str) -> str:
+        """By search rather than by pattern: a block has no maximum length, and a text full of beginnings must stay fast."""
+        out, position = [], 0
+        while True:
+            begin = _KEY_BEGIN.search(text, position)
+            if not begin:
+                break
+            end = _KEY_END.search(text, begin.end())
+            if not end:
+                break
+            out += [text[position:begin.start()], MASK]
+            position = end.end()
+            self.hits["private-key"] = self.hits.get("private-key", 0) + 1
+        return "".join([*out, text[position:]]) if out else text
 
     @property
     def total(self) -> int:

@@ -28,7 +28,7 @@ from .config import Config
 from .decisions import extends
 from .gate import archive_path
 from .sealed import SealError, hidden_name, load_key, seal, unseal
-from .util import CommandError, TooMuch, atomic_write, eprint, iso, now, parse_ts, read_json, run, run_bounded, write_json
+from .util import CommandError, TooMuch, atomic_write, eprint, iso, now, parse_ts, plain, read_json, run, run_bounded, write_json
 
 KNOWN = "refs/memex/published"
 REVIEWS = "refs/heads/memex/review-"
@@ -92,7 +92,7 @@ class Store:
         return subprocess.CompletedProcess(command, code, out, err)
 
     def _fail(self, proc: subprocess.CompletedProcess) -> StoreError:
-        return StoreError("common store: " + (proc.stderr.decode("utf-8", "replace").strip()[-200:] or f"exit {proc.returncode}"))
+        return StoreError("common store: " + (plain(proc.stderr.decode("utf-8", "replace"), 200) or f"exit {proc.returncode}"))
 
     def get(self, name: str) -> Optional[bytes]:
         proc = self._call(["get", name])
@@ -229,16 +229,21 @@ class Store:
             )
         if doc["generation"] == known and doc["head"] != state.get("head"):
             raise StoreError("the common store holds another version under the same number: nothing taken")
-        if not self.repo.exists():
+        fresh = not self.repo.exists()
+        if fresh:
             self._create()
-        if doc["generation"] > known:
-            self._fetch(doc, state)
+        if fresh or doc["generation"] > known or not self._has(doc["head"]):
+            # The folder of the wiki may have been removed: its history is fetched again, what is known about versions stays.
+            lost = fresh or not (state.get("head") and self._has(state["head"]))
+            self._fetch(doc, {} if lost else state)
+            if lost:
+                state = {**state, "head": ""}
             if state.get("head") and not self._is_ancestor(state["head"], doc["head"]):
                 if int(doc.get("repaired") or 0) <= known:
                     raise StoreError("the common store announces a version that does not continue the one known here: nothing taken")
                 # Sealed by a trusted machine that was behind when the server lost the head: what only this machine had is done again.
                 self.redo(state["head"], doc["head"])
-        self._align(doc["head"], known == 0)
+        self._align(doc["head"], known == 0 and not fresh)
         if self.repo.head("main") == doc["head"]:        # otherwise a review of ours may still be waiting to be published
             self._refs(doc["refs"])
         self._drop_incoming(keep=set())
@@ -302,9 +307,17 @@ class Store:
                 os.replace(item, target)
         base = self.repo.git("merge-base", mine, theirs, check=False)
         if base:
-            from .vault import manifest_of
+            from .vault import Vault, manifest_of, scan
 
-            write_json(self.config.state_dir / "vault-manifest.json", manifest_of(self.repo, base))
+            # The vault holds `mine`. What the person wrote there is an edit of the common past; what agents wrote is done again.
+            written = set(self.repo.git("log", "--author=human", "--format=", "--name-only", f"{base}..{mine}").splitlines())
+            old, left = manifest_of(self.repo, base), manifest_of(self.repo, mine)
+            vault = Vault(self.config, self.repo.dir)
+            here = scan(vault.dir) if vault.dir else {}
+            manifest = {
+                path: here[path] if here.get(path) == left.get(path) and path not in written else old.get(path, "") for path in here
+            }
+            write_json(vault.manifest_path, {path: digest for path, digest in manifest.items() if digest})
 
     def _ledger(self, commit: str) -> dict:
         found = {}
@@ -453,6 +466,11 @@ class Store:
                     sent += 1
                 except Conflict:
                     pass
+                except StoreError as exc:
+                    if "full" not in str(exc):
+                        raise
+                    eprint(f"memex: {exc}; {item.name} is processed here without being shared first.")
+                    continue
                 remote.add(hidden)
             known.add(hidden)
         write_json(path, sorted(known))

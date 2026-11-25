@@ -181,12 +181,18 @@ def cmd_doctor(config: Config) -> int:
 
 # ── server ────────────────────────────────────────────────────────────────
 def cmd_server(config: Config, args: argparse.Namespace) -> int:
+    from .decisions import LogError
+    from .notify import notify
     from .store import StoreError
 
     try:
         return _cmd_server(config, args)
     except StoreError as exc:
         print(f"memex: {exc}", file=sys.stderr)
+        return 1
+    except LogError as exc:
+        print(f"memex: {exc}", file=sys.stderr)
+        notify(config, "memex: the decision log cannot be written", f"{exc}\nNothing is decided until it can.")
         return 1
 
 

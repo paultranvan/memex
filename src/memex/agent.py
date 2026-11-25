@@ -125,11 +125,11 @@ class Agent:
                 args += ["--bind", str(path), str(path)]
         for name in HIDDEN:
             if (home / name).is_dir():
-                args += ["--tmpfs", str(home / name)]
+                args += ["--tmpfs", str((home / name).resolve())]       # bwrap refuses to mount on a link
         # The key of the common store, wherever it is: an agent reads text that others wrote, and its pages leave this machine.
         key = self.config.path_value("MEMEX_STORE_KEY_FILE")
         if key.is_file() and not any(str(key).startswith(str(home / name) + "/") for name in HIDDEN):
-            args += ["--ro-bind", "/dev/null", str(key)]
+            args += ["--ro-bind", "/dev/null", str(key.resolve())]
         args += ["--bind", str(tmp), str(tmp)]
         args += ["--bind" if kind == "edit" else "--ro-bind", str(cwd), str(cwd), "--chdir", str(cwd)]
         return args

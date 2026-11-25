@@ -56,7 +56,7 @@ class Outcome:
     agent: bool = False    # the failure comes from a call to the agent, not from a rejection by the guardrails
 
 
-_MARK = re.compile(rf"(?m)^{i18n.K_UNTRUSTED}[ \t]*:.*\n(?:[ \t]+.*\n)*")
+_MARK = re.compile(rf"(?m)^[\"']?{i18n.K_UNTRUSTED}[\"']?[ \t]*:(.*)\n((?:[ \t]*-[ \t].*\n|[ \t]+.*\n|[ \t]*\n)*)")
 
 
 def page_marks(text: str) -> set[str]:
@@ -64,7 +64,8 @@ def page_marks(text: str) -> set[str]:
     header = frontmatter.split(text)[0] + "\n"
     found: set[str] = set()
     for match in _MARK.finditer(header):
-        found.update(str(v) for v in frontmatter.as_list(frontmatter.parse_header(match.group(0)).get(i18n.K_UNTRUSTED)) if v)
+        values = re.split(r"[,\n]", match.group(1).strip().strip("[]") + "\n" + match.group(2))
+        found.update(v for v in (re.sub(r"^[ \t]*-?[ \t]*|[\"' \t\r]+", "", value) for value in values) if v and v not in ("null", "~"))
     return found
 
 
@@ -75,18 +76,10 @@ def without_marks(text: str) -> str:
     return "---\n" + _MARK.sub("", header + "\n") + "---\n\n" + body
 
 
-def _bodies(diff: str) -> str:
-    """A diff without the header lines that the code itself rewrites on every touch."""
-    keep = []
-    for line in diff.splitlines():
-        if not re.match(r"^[-+](?:[a-zà-ÿ_]+:|  - )", line):
-            keep.append(line)
-    return "\n".join(keep)
-
-
-def moved_text(diff: str) -> bool:
-    """Whether a change takes lines away from a page: they may have gone to another one."""
-    return any(line.startswith("-") and not line.startswith("--- ") and line[1:].strip() for line in diff.splitlines())
+def lost_lines(before: str, after: str) -> bool:
+    """Whether a page lost a line of its body: it may have gone to another page."""
+    left = set(frontmatter.split(after)[1].split("\n"))
+    return any(line.strip() and line not in left for line in frontmatter.split(before)[1].split("\n"))
 
 
 class Server:
@@ -192,6 +185,7 @@ class Server:
             self.repo.reset_main_checkout()
         changed = self.vault.import_changes()
         if changed:
+            self.keep_marks(self.repo.dir, changed)
             index.write(self.repo.dir, load_wiki(self.repo.dir))
             shown = ", ".join(changed[:5]) + ("…" if len(changed) > 5 else "")
             self.repo.commit_all(self.repo.dir, f"human: edits from Obsidian ({shown})", "human")
@@ -260,6 +254,40 @@ class Server:
     def marks(self, root: Path, base: str, path: str) -> set[str]:
         """The untrusted machines that fed this page, as of `base`."""
         return page_marks(self.repo.show(base, path, cwd=root) or "")
+
+    def _moved(self, root: Path, base: str, paths: list[str]) -> tuple:
+        """The marked pages that lost text in this change: what they held may now be in another one."""
+        found = []
+        for relative in paths:
+            old = self.repo.show(base, relative, cwd=root) or ""
+            try:
+                new = (root / relative).read_text(encoding="utf-8")
+            except OSError:
+                new = ""
+            if page_marks(old) and lost_lines(old, new):
+                found.append(relative)
+        return tuple(found)
+
+    def keep_marks(self, root: Path, paths: list[str], base: str = "HEAD") -> None:
+        """Whoever rewrote the header, a mark does not go away."""
+        for relative in paths:
+            target = root / relative
+            if not relative.endswith(".md") or not target.is_file():
+                continue
+            try:
+                text = target.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            marks = self.marks(root, base, relative) | page_marks(text)
+            if not marks:
+                continue
+            wanted = without_marks(text)
+            if not frontmatter.split(wanted)[0]:
+                wanted = frontmatter.dump({i18n.K_UNTRUSTED: sorted(marks)}, frontmatter.split(wanted)[1])
+            else:
+                wanted = frontmatter.set_keys(wanted, {i18n.K_UNTRUSTED: sorted(marks)})
+            if wanted != text:
+                atomic_write(target, wanted)
 
     def _stamp_pages(
         self, root: Path, paths: list[str], source_id: str = "", untrusted: str = "", spread: tuple = (), base: str = "HEAD",
@@ -447,10 +475,7 @@ class Server:
 
             allowed, why = check(self, path, base, seg, untrusted, sorted(verdict.touched), summary)
         if allowed:
-            diff = self.repo.git_raw("diff", "--cached", "--no-color", "--no-renames", "--unified=0", base, "--", *sorted(verdict.touched), cwd=path)
-            self._stamp_pages(
-                path, verdict.touched, seg.id, untrusted, base=base, spread=tuple(verdict.touched) if moved_text(_bodies(diff)) else (),
-            )
+            self._stamp_pages(path, verdict.touched, seg.id, untrusted, base=base, spread=self._moved(path, base, verdict.touched))
         outcome.entry = self.decisions.open(
             "archivist" if allowed else "guard", "record" if allowed else "hold", seg.title or seg.id, why,
             segment=seg.id, device=untrusted or seg.device, pages=sorted(verdict.touched),
@@ -719,6 +744,8 @@ class Server:
                 weaver = self.run_weaver()
             except (StoreError, LogError):
                 weaver = "not published, postponed"
+                marker = self.config.state_dir / "weaver.json"
+                write_json(marker, {**(read_json(marker, {}) or {}), "digest": ""})     # the same leads are tried again
             except Exception as exc:
                 self.repo.cleanup_stale()
                 weaver = f"internal error ({str(exc)[:120]})"
@@ -863,6 +890,7 @@ class Server:
             return ""
         loc = i18n.current()
         concepts = [p for p in verdict.touched if p.startswith(f"{loc.concepts}/")]
+        self.keep_marks(path, [p for p in verdict.touched if p not in concepts], base)
         for concept in concepts:
             # A concept page is written from the pages it links to: their marks are its own.
             self._stamp_pages(path, [concept], spread=tuple(set(self._linked(path, concept)) | set(verdict.touched)), base=base)

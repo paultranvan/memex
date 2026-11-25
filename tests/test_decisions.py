@@ -183,7 +183,7 @@ class Review(Sandbox):
                 action = self.by_kind(self.run_curator(mode))["condense"]
                 self.assertEqual(action["status"], "pending")
                 self.assertIn(said, action["verdict"]["why"])
-                self.assertNotIn("review", [c["role"] for c in self.agent_calls()])
+                self.assertFalse(action["verdict"]["model"])
 
     def test_nothing_is_applied_when_the_log_cannot_be_written(self):
         log = self.server.decisions.path

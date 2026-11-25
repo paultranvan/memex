@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -163,8 +164,14 @@ def run_bounded(cmd: Sequence[str], data: bytes, limit: int, timeout: float, env
     """Runs a command that talks to a machine that may be hostile: what it answers is read up to a limit, then it is stopped."""
     import threading
 
-    proc = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    proc = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                            start_new_session=True)
     errors: list[bytes] = []
+
+    def stop() -> None:
+        """The command and whatever it started: one of its children may hold the pipes."""
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
 
     def feed() -> None:
         try:
@@ -178,7 +185,7 @@ def run_bounded(cmd: Sequence[str], data: bytes, limit: int, timeout: float, env
         while proc.stderr.read(65_536):
             pass
 
-    timer = threading.Timer(timeout, proc.kill)
+    timer = threading.Timer(timeout, stop)
     threads = [threading.Thread(target=feed, daemon=True), threading.Thread(target=drain, daemon=True)]
     timer.start()
     try:
@@ -187,21 +194,21 @@ def run_bounded(cmd: Sequence[str], data: bytes, limit: int, timeout: float, env
         out = proc.stdout.read(limit + 1)
         if len(out) > limit:
             raise TooMuch("the answer is too large")
-        code = proc.wait()
-        threads[1].join(5)
+        code = proc.wait(timeout=timeout)
+        threads[1].join(2)
         if not timer.is_alive() and code < 0:
             raise subprocess.TimeoutExpired(cmd[0], timeout)
         return code, out, b"".join(errors)
     finally:
         timer.cancel()
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+        stop()
+        proc.wait()
         for thread in threads:
-            thread.join(5)
-        for stream in (proc.stdout, proc.stderr, proc.stdin):
-            with contextlib.suppress(OSError, ValueError):
-                stream.close()
+            thread.join(2)
+        for stream, thread in ((proc.stdout, None), (proc.stderr, threads[1]), (proc.stdin, threads[0])):
+            if thread is None or not thread.is_alive():       # closing under a blocked reader would block here too
+                with contextlib.suppress(OSError, ValueError):
+                    stream.close()
 
 
 def plain(text: Any, limit: int = 200) -> str:

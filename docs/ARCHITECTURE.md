@@ -193,7 +193,7 @@ the hash of each file at the last exchange, which tells who changed what:
 - the vault differs from the manifest: you edited it in Obsidian; the change is imported and
   committed under the `human` author;
 - the wiki differs from the vault: an agent changed it; the change is exported;
-- both changed: your version wins.
+- both changed: merged line by line; where both changed the same lines, both stay, yours first.
 
 If the manifest is lost, the wiki is authoritative: an old vault cannot overwrite it.
 
@@ -335,7 +335,7 @@ read none of it (`MEMEX_STORE`).
   so inside the sealed head: a machine that knew a later version then does again what only it had. A
   machine that joins for the first time believes what it is given.
 - **Edits in Obsidian** are merged line by line with what the other machines wrote meanwhile; where both
-  changed the same lines, yours stay. They are considered taken only once published.
+  changed the same lines, both stay, yours first. They are considered taken only once published.
 - **Offline**, nothing is processed and nothing is lost: segments and Obsidian edits wait.
 - **What leaks**: the names of the machines, sizes, and when they work.
 - A lost or stolen machine: remove its SSH key from the server, make a new shared key, publish again.
@@ -610,7 +610,7 @@ LLM: under 0.1 s for a wiki of 80 pages, about 0.5 s for 2,000 pages (measured 2
 
 **D31 — The vault is an ordinary folder, tied to the repository by a manifest.**
 *Why:* no git file must go through LiveSync, and your edits in Obsidian must come back. In a
-conflict, you win.
+conflict, both stay, yours first: nobody notices a line that silently disappears.
 
 **D32 — A separate Obsidian vault for the wiki (recommended; the choice remains open).**
 *Why:* the synchronisation is end-to-end encrypted; giving the server the passphrase of your main

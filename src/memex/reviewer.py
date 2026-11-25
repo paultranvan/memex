@@ -10,12 +10,13 @@ person: fixed rules do, from its answers and from a check without a model.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import frontmatter, i18n
 from .agent import AgentError, parse_json_reply
-from .pages import LinkIndex, links, load_wiki, unlink
+from .pages import links, load_wiki, unlink
 
 APPLY, ASK = "apply", "ask"
 MAX_DIFF = 60_000
@@ -78,40 +79,74 @@ def compare(before_pages: str, after_pages: str, before_wiki: str, after_wiki: s
     return sorted(lost), sorted(added)
 
 
-_SEE_LINE = re.compile(r"^[-*] \[\[[^\[\]\n]+\]\](?: (?:—|-|:) [^`<>\[\]]{0,160})?$")
+HARD, PROSE = "hard", "prose"
+_SEE_LINE = re.compile(r"^- \[\[([^\[\]|#\n]+)(?:\|([^\[\]|\n]{1,120}))?\]\](?: (?:—|-|:) ([^`<>\[\]{}\n]{1,120}))?$")
+_RAW = re.compile(r"\[\[[^\]\n]*\]\]")
+_FENCE = re.compile(r"(?ms)^(?:```|~~~).*?^(?:```|~~~)[^\n]*$")
 
 
-def strict_links(old: str, new: str, known: LinkIndex) -> str:
-    """Why this is more than a change of links, line by line. Empty when every other character is the same.
+def strict_links(old: str, new: str, titles: dict) -> tuple:
+    """Why this is more than a change of links: ("hard" | "prose", reason), or ("", "") when every other character is the same.
 
-    The guardrails compare the text with its spaces collapsed and without the "See also" section, which is enough for an
-    action that a person reads; not for one that nobody does.
+    `titles`: the pages of the wiki, with their titles. The guardrails compare the text with its spaces collapsed and without
+    the "See also" section, which is enough for an action that a person reads; not for one that nobody does. A few words after
+    a new link are "prose": not refused, but read like any other change.
     """
     loc = i18n.current()
-    old_meta, old_body = frontmatter.parse(old)
-    new_meta, new_body = frontmatter.parse(new)
-    if {k: v for k, v in old_meta.items() if k != loc.k_updated} != {k: v for k, v in new_meta.items() if k != loc.k_updated}:
-        return "the header changes"
-    section = re.compile(r"(?ims)^#{2,3} +" + re.escape(loc.see_also) + r"\b[^\n]*\n(.*?)(?=^#{1,3} |\Z)")
-    old_see = "\n".join(m.group(1) for m in section.finditer(old_body))
-    new_see = "\n".join(m.group(1) for m in section.finditer(new_body))
-    old_text, new_text = (unlink(section.sub("", body)).rstrip().split("\n") for body in (old_body, new_body))
-    if [line.rstrip() for line in old_text] != [line.rstrip() for line in new_text]:
-        return "the text changes"
-    old_lines = [line.rstrip() for line in old_see.split("\n") if line.strip()]
-    new_lines = [line.rstrip() for line in new_see.split("\n") if line.strip()]
-    before = [unlink(line) for line in old_lines]
+    old_head, old_body = frontmatter.split(old)
+    new_head, new_body = frontmatter.split(new)
+    plain_head = [[line for line in head.split("\n") if not line.startswith(f"{loc.k_updated}:")] for head in (old_head, new_head)]
+    if plain_head[0] != plain_head[1]:
+        return HARD, "the header changes"
+    if _FENCE.findall(old_body) != _FENCE.findall(new_body):
+        return HARD, "a block of code changes"
+    section = re.compile(r"(?m)^## " + re.escape(loc.see_also) + r"\n((?:(?!#{1,3} ).*\n?)*)")
+    old_see, new_see = section.findall(old_body), section.findall(new_body)
+    if len(new_see) > max(len(old_see), 1):
+        return HARD, f"several “{loc.see_also}” sections"
+    texts = []
+    for body in (old_body, new_body):
+        texts.append([line.rstrip() for line in unlink(section.sub("", body)).rstrip().split("\n")])
+    if texts[0] != texts[1]:
+        return HARD, "the text changes"
+    for raw in Counter(_RAW.findall(new_body)) - Counter(_RAW.findall(old_body)):
+        if "#" in raw or "^" in raw:
+            return HARD, f"a link with an anchor appears: {raw[:80]}"
+    before, after = Counter(t for t, _ in links(old_body)), Counter(t for t, _ in links(new_body))
+    for target in after - before:
+        if f"{target}.md" not in titles:
+            return HARD, f"a link leads to no page: {target[:80]}"
+    names = {path[:-3].lower() for path in titles} | {Path(path).stem.lower() for path in titles}
+    for target in before - after:
+        if target.split("#")[0].strip().lower() in names:
+            return HARD, f"a working link disappears: {target[:80]}"
+    old_lines = [line.rstrip() for line in "\n".join(old_see).split("\n") if line.strip()]
+    new_lines = [line.rstrip() for line in "\n".join(new_see).split("\n") if line.strip()]
+    known = {unlink(line) for line in old_lines}
+    prose = ""
     for line in new_lines:
-        if line in old_lines or unlink(line) in before:
+        if line in old_lines:
             continue
-        if not _SEE_LINE.match(line) or tokens(re.sub(r"\[\[[^\]]*\]\]", "", line)):
-            return f"a line of “{loc.see_also}” is more than a link: {line[:80]}"
-    after = [unlink(line) for line in new_lines]
-    missing = [line for line in before if line not in after]
+        if unlink(line) in known and not _SEE_LINE.match(line):
+            continue
+        match = _SEE_LINE.match(line)
+        if not match or f"{match.group(1)}.md" not in titles:
+            return HARD, f"a line of “{loc.see_also}” is more than a link: {line[:80]}"
+        label = match.group(2)
+        if label and label not in (titles[f"{match.group(1)}.md"], Path(match.group(1)).name) and label.lower() not in texts_of(old_body):
+            return HARD, f"a label that is neither the page's name nor its words: {label[:80]}"
+        if match.group(3):
+            if tokens(match.group(3)):
+                return HARD, f"a line of “{loc.see_also}” says more than a link: {line[:80]}"
+            prose = f"words after a link: {match.group(3)[:80]}"
+    missing = [line for line in known if line not in {unlink(x) for x in new_lines}]
     if missing:
-        return f"a line of “{loc.see_also}” disappears: {missing[0][:80]}"
-    lost = [t for t, _ in links(old_body) if known.resolve(t) is not None and t.lower() not in {x.lower() for x, _ in links(new_body)}]
-    return f"a working link disappears: {lost[0][:80]}" if lost else ""
+        return HARD, f"a line of “{loc.see_also}” disappears: {missing[0][:80]}"
+    return (PROSE, prose) if prose else ("", "")
+
+
+def texts_of(body: str) -> str:
+    return " ".join(unlink(body).lower().split())
 
 
 class Reviewer:
@@ -133,8 +168,11 @@ class Reviewer:
         if commit and self.repo.git("diff", "--name-only", "--diff-filter=D", "--no-renames", f"{commit}^", commit):
             return Verdict(ASK, "it deletes a page: always yours to decide")
         if kind == "link":
-            problem = self._beyond_links(commit)
-            return Verdict(ASK, problem) if problem else Verdict(APPLY, "only links changed, checked word by word")
+            level, problem = self._beyond_links(commit)
+            if level == HARD:
+                return Verdict(ASK, problem)
+            if not level:
+                return Verdict(APPLY, "only links changed, checked word by word")
         if kind in self.asks():
             return Verdict(ASK, f"`{kind}` actions are always yours to decide")
         if not commit:
@@ -148,22 +186,28 @@ class Reviewer:
         finally:
             self.repo.drop_worktree(name)
 
-    def _beyond_links(self, commit: str) -> str:
-        """What a `link` action does besides adding links, in words. Empty when it does nothing else."""
+    def _beyond_links(self, commit: str) -> tuple:
+        """What a `link` action does besides adding links: see `strict_links`."""
         if not commit:
-            return "no commit to read"
-        loc = i18n.current()
-        known = LinkIndex(self.repo.git("ls-tree", "-r", "--name-only", "-z", f"{commit}^").split("\0"))
-        for line in self.repo.git("diff", "--name-status", "--no-renames", f"{commit}^", commit).splitlines():
+            return HARD, "no commit to read"
+        loc, repo = i18n.current(), self.repo
+        paths = [p for p in repo.git("ls-tree", "-r", "--name-only", "-z", f"{commit}^").split("\0") if p.endswith(".md")]
+        titles = {}
+        for path in paths:
+            head = frontmatter.parse(repo.show(f"{commit}^", path) or "")[0]
+            titles[path] = str(head.get(loc.k_title) or Path(path).stem)
+        prose = ""
+        for line in repo.git("diff", "--name-status", "--no-renames", f"{commit}^", commit).splitlines():
             status, _, path = line.partition("\t")
             if path.split("/")[0] not in loc.content_dirs:
                 continue
             if status != "M":
-                return f"{path}: a page appears"
-            problem = strict_links(self.repo.show(f"{commit}^", path) or "", self.repo.show(commit, path) or "", known)
-            if problem:
-                return f"{path}: {problem}"
-        return ""
+                return HARD, f"{path}: a page appears"
+            level, problem = strict_links(repo.show(f"{commit}^", path) or "", repo.show(commit, path) or "", titles)
+            if level == HARD:
+                return HARD, f"{path}: {problem}"
+            prose = prose or problem
+        return (PROSE, prose) if prose else ("", "")
 
     def _pages(self, commit: str, paths: list[str]) -> str:
         return "\n".join(_text(p, self.repo.show(commit, p) or "") for p in paths)

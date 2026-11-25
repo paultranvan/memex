@@ -24,6 +24,7 @@ from . import i18n, index
 from .agent import AgentError, parse_json_reply
 from .decisions import DecisionLog
 from .lint import lint_wiki
+from .merge import merge_page
 from .notify import notify
 from .pages import content_pages, folder_of, is_decision_path, load_wiki
 from .pipeline import RESULT_FILE, Server
@@ -451,6 +452,7 @@ class Reviews:
     def _settle(self, review: dict) -> str:
         """Applies what the reviewer found harmless; the rest keeps waiting for the person."""
         applied = 0
+        self.server.sync_in()              # what the person wrote meanwhile counts: judged and landed on the same wiki
         for action in list(review["actions"]):
             if action.get("status") != PENDING:
                 continue
@@ -520,18 +522,31 @@ class Reviews:
 
     def _both(self, path: Path, commit: str) -> bool:
         """The same page changed on both sides: keeps the lines of both, when git can."""
-        import tempfile
-
-        with tempfile.NamedTemporaryFile("w", suffix=".attributes") as attributes:
-            attributes.write("*.md merge=union\n")
-            attributes.flush()
-            try:
-                self.repo.git("-c", f"core.attributesFile={attributes.name}", "cherry-pick", "--allow-empty", commit, cwd=path, author="curator")
-                return True
-            except CommandError:
-                self.repo.git("cherry-pick", "--abort", cwd=path, check=False)
-                self.repo.git("reset", "--quiet", "--hard", "HEAD", cwd=path)
-                return False
+        repo, base = self.repo, self.repo.head("HEAD", cwd=path)
+        try:
+            for line in repo.git("diff", "--name-status", "--no-renames", f"{commit}^", commit).splitlines():
+                status, _, relative = line.partition("\t")
+                theirs, old, now_here = repo.show(commit, relative), repo.show(f"{commit}^", relative) or "", repo.show(base, relative)
+                if status == "D" or theirs is None:
+                    raise ValueError("a page would disappear")
+                if now_here is None or now_here == old:
+                    text = theirs
+                elif is_decision_path(relative):
+                    raise ValueError("a decision record of that name exists: it is never mixed with another one")
+                else:
+                    text = merge_page(now_here, old, theirs)
+                (path / relative).parent.mkdir(parents=True, exist_ok=True)
+                (path / relative).write_text(text, encoding="utf-8")
+            today = now().astimezone(self.server.tz).strftime("%Y-%m-%d")
+            verdict = validate(repo, path, base, "archivist", today, self.config.int("MEMEX_MAX_PAGE_CHARS"))
+            if not verdict.ok or not verdict.changed:
+                raise ValueError("; ".join(verdict.errors) or "nothing left to change")
+            repo.commit_all(path, repo.git("log", "-1", "--format=%B", commit), "archivist")
+            return True
+        except (ValueError, OSError, CommandError):
+            repo.git("reset", "--quiet", "--hard", base, cwd=path)
+            repo.git("clean", "-fdq", cwd=path)
+            return False
 
     # ── approval ──────────────────────────────────────────────────────────
     def decide(
@@ -564,7 +579,8 @@ class Reviews:
             a for a in candidates if (only is None or a["n"] in only) and not (skip and a["n"] in skip)
         ]
         refused = [] if keep else [a for a in candidates if a not in chosen]
-        server.sync_in()
+        if into is None:
+            server.sync_in()               # otherwise: judged just now, on this very version
         landed, conflicts = [], []
         # Written before anything changes: without an entry in the log, nothing happens.
         opened = {
