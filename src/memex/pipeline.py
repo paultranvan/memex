@@ -931,9 +931,10 @@ class Server:
     def status(self) -> dict[str, Any]:
         report = lint_wiki(self.config, self.repo.dir) if self.repo.exists() else None
         failures = read_json(self.failures_path, {}) or {}
-        folder = self.repo.dir / ".memex" / "reviews"
-        reviews = [r for r in (read_json(p, {}) for p in sorted(folder.glob("*.json")))
-                   if r and r.get("status") == "pending"] if folder.is_dir() else []
+        # Also where earlier versions kept them, until the first run that moves them.
+        found = {p.stem: p for p in (self.config.state_dir / "reviews").glob("*.json")}
+        found.update({p.stem: p for p in (self.repo.dir / ".memex" / "reviews").glob("*.json")})
+        reviews = [r for r in (read_json(found[name], {}) for name in sorted(found)) if r and r.get("status") == "pending"]
         return {
             "wiki": lint_summary(report) if report else "not initialised",
             "pending": len(self.pending()),

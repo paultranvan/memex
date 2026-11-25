@@ -460,6 +460,7 @@ class Vault(World):
         (state / "20260101-0000.json").write_text(json.dumps({"id": "20260101-0000", "status": "pending", "created": "2099-01-01T00:00:00Z", "actions": [
             {"n": 1, "kind": "fix", "title": "Fix", "status": "pending", "commit": self.a.head, "pages": []}]}))
         self.assertIn("20260101-0000", self.a.memex("server", "review", "list").stdout)
+        self.assertIn("20260101-0000", self.a.memex("server", "status").stdout)
         self.assertTrue((state / "20260101-0000.json").exists())          # reading moves nothing
         self.b.note("TOPIC: House\nFACT: Roof | r")
         self.b.run()
