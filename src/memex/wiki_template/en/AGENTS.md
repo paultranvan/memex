@@ -15,7 +15,8 @@ I may edit it by hand; agents may not.
 - Not reopening a question that has already been settled, or going back down a dead end.
 
 It is neither an exhaustive journal nor a copy of the code: what can be read directly in a project's
-repository does not belong here.
+repository does not belong here. When a repository is the reference for a fact that changes (the state
+of a machine, a list of rules), the page gives the reasons and points to it.
 
 ## Structure
 

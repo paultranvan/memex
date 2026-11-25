@@ -1,7 +1,7 @@
 # memex — the role of each agent
 
-Three agent roles maintain the wiki: the **archivist**, the **weaver** and the **curator**. This
-page shows who does what. The reasons behind each choice are in
+Three agent roles maintain the wiki: the **archivist**, the **weaver** and the **curator**. A fourth,
+the **reviewer**, can answer the curator in your place for what is harmless. This page shows who does what. The reasons behind each choice are in
 [ARCHITECTURE.md](ARCHITECTURE.md#6-the-three-agents).
 
 ```mermaid
@@ -13,6 +13,7 @@ flowchart TB
         A["Archivist<br/>integrates each session"]
         WV["Weaver<br/>links the pages<br/>after each run"]
         C["Curator<br/>tightens, checks the links<br/>every week"]
+        R["Reviewer (optional)<br/>anything lost? anything new?"]
         Y{"You approve<br/>or reject"}
         W[("Wiki<br/>git repository")]
     end
@@ -24,7 +25,9 @@ flowchart TB
     SW -- "segments" --> A
     A -- "one commit per session" --> W
     WV -- "links, concept pages" --> W
-    C -- "review" --> Y
+    C -- "review" --> R
+    R -- "nothing lost, nothing new" --> W
+    R -- "the rest" --> Y
     Y -- "approved actions" --> W
     W -- "project page" --> H
     H --> N
@@ -43,7 +46,32 @@ flowchart TB
 | Prompts | `extract.md`, `integrate.md` | `weave.md` | `curate-diagnose.md`, `curate-links.md`, `curate-apply.md` |
 
 The archivist and the weaver only add, so they run unattended. The curator can remove, so nothing
-it proposes reaches the wiki before you answer the review.
+it proposes reaches the wiki before you answer the review, or before the reviewer does.
+
+## The reviewer
+
+Off by default (`MEMEX_REVIEWER=1` turns it on). For each action of the curator, read from its own
+commit:
+
+| Action | What happens |
+|---|---|
+| `link` | Applied: the guardrails already check that not a single other word changed |
+| `condense`, `move`, `fix` | First without a model: dates, numbers, addresses, code, paths and proper names that were in the pages and are nowhere in the wiki any more, or that are in the pages and were nowhere before. None: the model answers the two questions, what was lost and what is new. Two empty lists: applied. Anything else: yours |
+| `merge`, `delete` | Yours (`MEMEX_REVIEWER_ASK`) |
+| Questions | Yours: facts that only you know |
+
+The reviewer never sees why the curator wanted the change, since a reason invites agreement. It reads
+(`read` level) and changes nothing. It does not decide what goes to you: the rules above do. An
+answer that is missing, incomplete, or that does not report having read every page goes to you. What
+it applied is told afterwards, and `memex server undo <commit>` takes it back.
+
+## Deciding in your place: the log
+
+Every decision an agent takes in your place is in `state/decisions.jsonl`: what was integrated, left
+out, held, applied, refused, undone, and why. The program writes it, not the model. An entry comes
+before the action: when it cannot be written, nothing is done. Each line carries the digest of the
+previous one. `memex server log` shows it (`--held`, `--actor`, `--since 7d`, `--verify`, `--all` for
+the other machines).
 
 ## What they have in common
 
@@ -59,7 +87,9 @@ it proposes reaches the wiki before you answer the review.
   from its working copy and the harness's own state.
 - **The same conventions.** Every call that reads or writes the wiki receives the wiki's
   `AGENTS.md`, which you can edit from Obsidian.
-- **One writer at a time.** A single lock covers the three roles and your approvals.
+- **One writer at a time.** A single lock covers the roles and your approvals. With several machines
+  on the same wiki, the first one to publish wins and the other starts again
+  ([ARCHITECTURE.md](ARCHITECTURE.md#several-trusted-machines)).
 
 ## What is not an agent
 

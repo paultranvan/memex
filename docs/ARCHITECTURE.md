@@ -12,6 +12,8 @@ was ruled out.
 - [5. The wiki](#5-the-wiki)
 - [6. The three agents](#6-the-three-agents)
 - [7. Security](#7-security)
+- [Several trusted machines](#several-trusted-machines)
+- [Machines that are not trusted](#machines-that-are-not-trusted)
 - [8. Rebuilding](#8-rebuilding)
 - [9. Decision register](#9-decision-register)
 - [10. What is verified and what is not](#10-what-is-verified-and-what-is-not)
@@ -285,7 +287,7 @@ left unanswered expires after ten days. A deleted page stays in the history:
 | A session from your job is captured | Exclusions by path and by repository; `.memex-ignore`; `#memex-off` |
 | A host key is stolen | It gives the gate and nothing else: dropping segments, reading the wiki |
 | A forged segment targets another folder | The device is imposed by the inbox; no field of the header forms a path |
-| The server is compromised | It cannot open any connection to your machines (one-way, Tailscale rules) |
+| The server is compromised | It cannot open any connection to your machines (one-way, Tailscale rules). It still writes what they read, and reads everything: see [Several trusted machines](#several-trusted-machines) to leave it nothing |
 | A segment contains a malicious instruction | Extraction has no tools. Integration writes only in its working copy. The diff is checked |
 | An agent writes somewhere other than intended | Per-call sandbox: read-only system, `~/.ssh` hidden, writes limited to the working copy and the harness's own state |
 | An agent adds an SSH key for itself | `authorized_keys` belongs to root |
@@ -299,12 +301,71 @@ account can read (segments, wiki, its own configuration) and has the network to 
 successful injection could therefore get wiki content out. That is the reason not to put secrets
 in the wiki, and to keep your personal notes in another vault.
 
+### Several trusted machines
+
+The layout above puts the server part on an always-on server, which then holds everything in clear
+and writes what your agents read: whoever controls that server can read your sessions and plant a
+"decision" that an agent of your computer will believe. The alternative: every trusted machine runs
+the server part for itself, and they share the wiki through a **common store** on a server that can
+read none of it (`MEMEX_STORE`).
+
+```
+ trusted machine A                 server                    trusted machine B
+ archivist, weaver, curator        common store              archivist, weaver, curator
+ the whole wiki, in clear   ────►  sealed files only  ◄────  the whole wiki, in clear
+ the shared key                    no key                    the shared key
+```
+
+| In the store | Content | Rule |
+|---|---|---|
+| `seg/…` | Segments, so that any machine can process them. Names say nothing | Written once |
+| `bundle/…` | Pieces of the wiki's git history | Written once |
+| `head` | Where the history stands, with a version number | Replaced only by who knows the current one |
+| `lease` | Who is working | A courtesy: saves work, protects nothing |
+| `log/…` | Copies of the decision logs | Only ever grow |
+
+- **Sealing** (`sealed.py`): AES-256-CTR by `openssl`, then HMAC-SHA256 over the whole and the name of
+  the file, with two keys derived from the shared one. A file that was changed, cut or moved to
+  another name does not open. The key never appears on a command line.
+- **The first one to publish wins.** Each change is published as soon as it lands. A machine that comes
+  second throws its run away (kept under `refs/memex/discarded/`), takes the new version, and does its
+  segment again. Nothing reaches the Obsidian vault before it is published.
+- **No way back.** A machine refuses a version with a lower number, or that does not continue the one it
+  knows. The server can lose or refuse; `memex store repair` publishes a machine's copy again. A
+  machine that joins for the first time believes what it is given.
+- **Offline**, nothing is processed and nothing is lost: segments and Obsidian edits wait.
+- **What leaks**: the names of the machines, sizes, and when they work.
+- A lost or stolen machine: remove its SSH key from the server, make a new shared key, publish again.
+  It held the whole wiki in clear anyway.
+
+### Machines that are not trusted
+
+A machine exposed to the internet may feed the wiki without being able to reach it (`MEMEX_COLLECT`):
+
+1. It captures its sessions and keeps them (no server configured). Trusted machines fetch them over
+   SSH, through a forced command (`memex outbox`); it connects to nobody.
+2. What comes back is text that an attacker may have written: names are imposed, identifiers are
+   prefixed (it can neither pass for another machine's session nor hide it), secrets are redacted
+   again, sizes are bounded. The origin travels with the segment, whatever the settings of the machine
+   that processes it.
+3. Before entering the wiki, the change goes to `MEMEX_GUARD_CMD`, an outside check. No command, no
+   clear answer, a failure: the change waits for you, like a review (`memex server review show`), and
+   nothing of it appears, not even in the journal.
+4. The pages it touched carry `untrusted:` in their header. The mark stays, and follows the text when
+   the curator moves it. A session that starts on such a page is told so.
+5. In return the machine receives a plain copy of the pages for its own agents: neither the history,
+   nor the ledger, nor the journal, nor the reviews. It can therefore read the whole wiki.
+
+What remains: a plausible lie that the check believes. Pages are information, never instructions: the
+session-start hook and the pointer say so.
+
 ## 8. Rebuilding
 
 Nothing exists in a single copy:
 
 | Data | Where else it is |
 |---|---|
+| With a common store | Every trusted machine holds everything; a new one only needs the key and an SSH access |
 | The program | This repository, on every machine where it is cloned |
 | The wiki and its history | Full clone on every host; daily backup |
 | The segments | `sent/` on the host that produced them; daily backup |
@@ -590,7 +651,41 @@ usable and maintainable by anyone; recording the language in the wiki keeps a ho
 from disagreeing. Adding a language takes one `Locale` in `src/memex/i18n.py`, a prompt folder
 and a conventions file.
 
+### Deciding in your place (2026-11-25)
+
+**D46 — A reviewer answers the harmless part of the reviews.** *(Replaces in part D27.)*
+*Why:* the only review ever proposed waited nine days and stopped the curator; and answering it meant
+approving an intention, since the review shows a title and a reason, not the result. The reviewer looks
+at the result. *Its limits:* narrow questions rather than "is this good?", rules that choose what goes
+to you rather than the model's own doubt, the curator's reason hidden. Off by default.
+
+**D47 — A decision log, written before acting.**
+*Why:* delegating without being asked is only acceptable if it can be checked afterwards. Written by the
+program, chained, one file per machine so that logs never conflict.
+
+**D48 — Several trusted machines, no server that can read.** *(Alternative to the always-on server.)*
+*Ruled out:* a main machine (off for a week, everything stops); signatures (an authenticated shared key
+already says the content comes from a trusted machine); merging two runs (two versions of a page
+written by two models do not merge: one starts again).
+
+**D49 — Reviews live in the wiki repository** (`.memex/`), so that every machine sees the same ones.
+
+**D50 — Untrusted sessions are fetched, checked and marked; a missing check holds everything.**
+*Ruled out:* not capturing them (it may be where all the work happens); trusting the extraction alone.
+
 ## 10. What is verified and what is not
+
+**2026-11-25** (several machines, reviewer, untrusted sessions):
+
+- Automated tests: two machines writing at the same time, publishing race, offline, joining, a hostile
+  server (past brought back, head lost or made up, files swapped, pieces damaged), a hostile untrusted
+  machine (forged names, archives and headers), the guard failing in every way, the decision log.
+- The reviewer with a real model (Claude Sonnet) on a copy of the author's wiki, without applying: of
+  five actions it would have applied two and left three, naming for each a nuance that had been lost
+  or a certainty that had appeared.
+- Over real `sshd` in containers: the store, the outbox, and what their keys cannot do.
+- **Not verified**: the store on a real server over a long time; LiveSync next to it; the reviewer in
+  English with a real model; a very large wiki.
 
 **Verified on the author's machine (2026-11-16):**
 

@@ -8,7 +8,8 @@ wiki. You read it in Obsidian, and the same agents read it at the start of every
 - Each **topic** outside code (a savings plan, a machine set-up) gets the same.
 - Three agent roles maintain it: the **archivist** integrates what sessions bring, the **weaver** links
   pages and writes cross-cutting concept pages, and the **curator** keeps pages condensed and checks
-  the links. The curator's changes are applied only after you approve them.
+  the links. The curator's changes are applied only after you approve them, or after a **reviewer**
+  that checks nothing was lost, if you turn it on.
 
 ```
  work machines                              server
@@ -101,6 +102,10 @@ In short:
 - **Not verified:** a real server installed as root with its own account; the headless LiveSync
   client; the Tailscale set-up; Hermes messaging; the session-start hook under Codex; the latest
   curator prompts (condensing, link check) in English, which ran with a real model in French only.
+
+Several trusted machines can share one wiki through a server that can read none of it, and a machine
+you do not trust can feed it through a check: see
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#several-trusted-machines).
 
 ## Documentation
 

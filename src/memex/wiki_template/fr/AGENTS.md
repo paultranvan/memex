@@ -15,7 +15,8 @@ Je peux le modifier à la main ; les agents, non.
 - Ne pas rouvrir une question déjà tranchée, ni retenter une piste déjà abandonnée.
 
 Ce n'est ni un journal exhaustif, ni une copie du code : ce qui se lit directement dans le dépôt
-d'un projet n'a pas sa place ici.
+d'un projet n'a pas sa place ici. Quand un dépôt fait foi pour un fait qui change (l'état d'une
+machine, une liste de règles), la page donne les raisons et renvoie vers lui.
 
 ## Structure
 

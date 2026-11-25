@@ -164,11 +164,63 @@ On the server (under the `memex` account, or with `sudo -u memex`):
 | Start a run | `memex server run` |
 | Check without a model | `memex server lint` |
 | Run the weaver, the curator | `memex server weave --force`, `memex server curate --force` |
+| What was decided for you | `memex server log --since 7d`, `--held`, `--verify` |
+| Take back what an agent did | `memex server undo <commit>` |
 | Restore a deleted page | `memex server restore "Topics/X/Page.md"` |
 | Back up now | `memex server backup` |
 | List, remove a machine | `sudo memex server device list`, `sudo memex server device remove NAME` |
 
+## Several trusted machines on the same wiki
+
+Each machine runs both parts (`server/install.sh --user-mode`, `host/install.sh --server local`). Then:
+
+1. On the server, as root: an account, and the store program alone.
+
+   ```bash
+   useradd --system --create-home --home-dir /srv/memex-store --shell /bin/sh memex-store
+   install -m 755 src/memex/storegate.py /usr/local/bin/memex-store
+   # one line per trusted machine in /srv/memex-store/.ssh/authorized_keys (file owned by root):
+   # restrict,command="/usr/local/bin/memex-store --root /srv/memex-store/store --device laptop" ssh-ed25519 AAAA…
+   ```
+
+2. On the first machine: `memex store new-key`, then in `memex.env`:
+
+   ```
+   MEMEX_STORE=memex-store@my-server
+   MEMEX_STORE_SSH_OPTS="-i ~/.ssh/memex_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=6"
+   ```
+
+   `memex store check`, then `memex server run`: it publishes the wiki it has.
+3. On the others: copy the **same** key file (mode 600), same settings, `memex server run`. The machine
+   must not have a wiki of its own yet: move `MEMEX_HOME` away first if it does.
+
+| Message | Meaning |
+|---|---|
+| `beta is working on the wiki` | Wait, or let the timer come back |
+| `another machine published first` | Normal: the run starts again by itself |
+| `went back in time`, `lost its head`, `changed since it was written` | The server gave something wrong. Nothing was taken. `memex store repair` from a machine that is up to date |
+| `already has another wiki` | See step 3 |
+
+A stolen machine: remove its line from `authorized_keys`, delete the key file everywhere, `memex store
+new-key` again, empty the store on the server (keep a copy), remove `state/store.json` and
+`state/store-segments.json` on every machine, and run on the one that is most up to date first.
+
+## Sessions of a machine that is not trusted
+
+On that machine: `host/install.sh --no-key` without `--server`, and in its `authorized_keys`:
+`restrict,command="/home/dev/.local/bin/memex outbox" ssh-ed25519 AAAA…`. On the trusted machines:
+
+```
+MEMEX_COLLECT=forge=dev@forge
+MEMEX_GUARD_CMD=/path/to/a/check
+```
+
+Held changes: `memex server review list`, `show --id held-…`, then `approve` or `reject` with `--id`.
+
 ## Answering the curator
+
+With `MEMEX_REVIEWER=1`, the reviewer has already applied what is harmless; only the rest is listed.
+`memex server review examine` shows its verdicts without applying anything.
 
 Every week, if it has something to propose, you receive a numbered list:
 
