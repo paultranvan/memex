@@ -238,7 +238,7 @@ class Marks(Sandbox):
 
     def test_n11_the_mark_is_read_however_it_is_written(self):
         for header in ("untrusted:\n- forge\n", "untrusted:\n\n  - forge\n", "untrusted: [forge]\n", "untrusted: forge\n", '"untrusted": ["forge"]\n',
-                       "untrusted :\n  - 'forge'\n"):
+                       "untrusted :\n  - 'forge'\n", "untrusted: # why\n  - forge\n"):
             text = f"---\ntitle: P\n{header}tags:\n  - x\n---\n\n# P\n"
             self.assertEqual(page_marks(text), {"forge"}, header)
             rest = without_marks(text)
@@ -506,6 +506,214 @@ class Vault(World):
             self.assertNotIn("review-", git(machine.wiki, "branch"))
 
 
+class OneMachine(Sandbox):
+    """Ordinary life with Obsidian on one machine."""
+
+    def setUp(self):
+        super().setUp()
+        self.wiki = self.server_home / "wiki"
+        self.server = Server(self.config)
+        pages = {f"Topics/T{i}/T{i}.md": f"---\ntype: topic\ntitle: T{i}\nsummary: s\n---\n\n# T{i}\n\nText {i}.\n" for i in range(8)}
+        write_pages(self.wiki, pages)
+        git(self.wiki, "add", "-A")
+        git(self.wiki, "commit", "-qm", "pages")
+        self.server.sync_out()
+
+    def cycle(self):
+        self.server = Server(self.config)
+        self.server.sync_in()
+        self.server.sync_out()
+
+    def head(self):
+        return git(self.wiki, "rev-parse", "main")
+
+    def settled(self):
+        self.cycle()
+        head = self.head()
+        for _ in range(3):
+            self.cycle()
+        self.assertEqual(self.head(), head)
+        self.assertEqual(git(self.wiki, "status", "--porcelain"), "")
+
+    def agent(self, path, old, new):
+        target = self.wiki / path
+        target.write_text(target.read_text().replace(old, new))
+        git(self.wiki, "commit", "-qam", "agent")
+
+    def test_t1_a_vault_that_vanishes_deletes_nothing(self):
+        import shutil
+
+        with mock.patch("memex.pipeline.notify") as notify:
+            shutil.move(self.vault, self.root / "elsewhere")
+            self.cycle()
+            self.assertEqual(len(list(self.wiki.glob("Topics/*/*.md"))), 8)
+            self.assertFalse(self.vault.exists())
+            self.vault.mkdir()
+            self.cycle()
+            self.assertEqual(len(list(self.wiki.glob("Topics/*/*.md"))), 8)
+            self.assertEqual(notify.call_count, 1)
+            for path in (self.root / "elsewhere").iterdir():
+                shutil.move(str(path), self.vault)
+            for index in range(7):
+                (self.vault / f"Topics/T{index}/T{index}.md").unlink()
+            self.cycle()
+            self.assertEqual(len(list(self.wiki.glob("Topics/*/*.md"))), 8)
+        self.assertGreater(Server(self.config).vault.restore(), 6)
+        self.assertTrue((self.vault / "Topics/T3/T3.md").exists())
+        self.settled()
+
+    def test_t1_many_deletions_that_are_wanted(self):
+        for index in range(7):
+            (self.vault / f"Topics/T{index}/T{index}.md").unlink()
+        with mock.patch("memex.pipeline.notify"):
+            self.cycle()
+        self.assertEqual(Server(self.config).vault.confirm(), 7)
+        self.cycle()
+        self.assertEqual(len(list(self.wiki.glob("Topics/*/*.md"))), 1)
+        self.settled()
+
+    def test_t1_another_folder_is_not_a_deletion(self):
+        self.set(MEMEX_VAULT_DIR=str(self.root / "new-vault"))
+        self.cycle()
+        self.assertEqual(len(list(self.wiki.glob("Topics/*/*.md"))), 8)
+        self.assertTrue((self.root / "new-vault/Topics/T0/T0.md").exists())
+
+    def test_t1_a_few_deletions_are_deletions(self):
+        for index in range(2):
+            (self.vault / f"Topics/T{index}/T{index}.md").unlink()
+        self.cycle()
+        self.assertEqual(len(list(self.wiki.glob("Topics/*/*.md"))), 6)
+        self.settled()
+
+    def test_t2_odd_bytes_never_stop_the_runs(self):
+        page = self.vault / "Topics/T0/T0.md"
+        page.write_bytes("---\ntitle: T0\n---\n\nd\u00e9j\u00e0\n".encode("latin-1"))
+        (self.vault / "Topics/T1").joinpath(os.fsdecode(b"r\xe9sum\xe9.pdf")).write_bytes(b"x")
+        self.cycle()
+        page.write_text("---\ntitle: T0\n---\n\ndéjà\n", encoding="utf-8")
+        self.cycle()
+        self.assertIn("déjà", (self.wiki / "Topics/T0/T0.md").read_text(encoding="utf-8"))
+        self.settled()
+
+    def test_t3_what_is_deleted_or_renamed_during_a_run_stays_so(self):
+        server = Server(self.config)
+        server.sync_in()
+        (self.vault / "Topics/T0/T0.md").rename(self.vault / "Topics/T0/Renamed.md")
+        (self.vault / "Topics/T1/T1.md").unlink()
+        self.agent("Topics/T2/T2.md", "Text 2.", "Text 2, more.")
+        server.sync_out()
+        self.cycle()
+        self.assertFalse((self.vault / "Topics/T0/T0.md").exists())
+        self.assertFalse((self.wiki / "Topics/T1/T1.md").exists())
+        self.assertTrue((self.wiki / "Topics/T0/Renamed.md").exists())
+        self.assertIn("more", (self.vault / "Topics/T2/T2.md").read_text())
+        self.settled()
+
+    def test_t4_windows_line_endings_do_not_double_the_page(self):
+        page = self.vault / "Topics/T0/T0.md"
+        page.write_bytes(page.read_bytes().replace(b"\n", b"\r\n"))
+        self.cycle()
+        self.agent("Topics/T0/T0.md", "Text 0.", "Text 0.\n\nAgent.")
+        page.write_bytes(page.read_bytes() + b"\r\nBy hand.\r\n")
+        self.cycle()
+        text = (self.wiki / "Topics/T0/T0.md").read_text()
+        self.assertEqual((text.count("# T0"), text.count("Agent."), text.count("By hand.")), (1, 1, 1))
+        self.settled()
+
+    def test_t5_taking_ones_own_edit_back_during_a_run(self):
+        page = self.vault / "Topics/T0/T0.md"
+        old = page.read_text()
+        page.write_text(old.replace("Text 0.", "Wrong edit."))
+        server = Server(self.config)
+        server.sync_in()
+        self.agent("Topics/T0/T0.md", "# T0", "# T0\n\nAgent.")
+        page.write_text(old)
+        server.sync_out()
+        self.cycle()
+        text = (self.wiki / "Topics/T0/T0.md").read_text()
+        self.assertNotIn("Wrong edit", text)
+        self.assertIn("Agent.", text)
+        self.settled()
+
+    def test_t6_a_header_is_merged_as_text(self):
+        from memex.merge import merge_page
+
+        base = "---\ntitle: P\ntags: [a]\nnested:\n  a: 1\n  b: 2\nabout: |\n  line one\n  line two\ngone: x\n# note\nupdated: 1\n---\n\n# P\n\ntext\n"
+        wiki = base.replace("updated: 1", "updated: 2").replace("title: P", "title: Q")
+        other = base.replace("  b: 2", "  b: 3").replace("gone: x\n# note\n", "").replace("text", "text by hand")
+        merged = merge_page(wiki, base, other)
+        self.assertIn("title: Q\n", merged)
+        self.assertIn("nested:\n  a: 1\n  b: 3\n", merged)
+        self.assertIn("about: |\n  line one\n  line two\n", merged)
+        self.assertNotIn("gone", merged)
+        self.assertIn("updated: 2\n", merged)
+        self.assertIn("text by hand", merged)
+        rule = "---\nJust prose between two rules.\n---\n\nbody\n"
+        self.assertIn("edited prose", merge_page(rule + "agent\n", rule, rule.replace("Just prose", "edited prose")))
+
+    def test_t7_what_one_side_took_away_does_not_come_back(self):
+        from memex.merge import merge_page
+
+        base = "- [ ] one\n- [ ] two\n"
+        merged = merge_page(base + "- agent\n", base, base.replace("[ ] two", "[x] two"))
+        self.assertEqual(merged.split("\n")[:4], ["- [ ] one", "- [x] two", "- agent", ""])
+        merged = merge_page(base + "- agent\n", base, "- [ ] one\n")
+        self.assertEqual(merged.split(), "- [ ] one - agent".split())
+
+    def test_t7_merging_the_same_edit_again_changes_nothing(self):
+        import random
+
+        from memex.merge import merge_page
+
+        rng = random.Random(7)
+        for _ in range(300):
+            lines = [f"line {i}" for i in range(rng.randint(1, 8))]
+
+            def edit(tag):
+                out = list(lines)
+                for n in range(rng.randint(1, 3)):
+                    i = rng.randint(0, len(out))
+                    if rng.random() < 0.6 or i >= len(out):
+                        out.insert(i, f"{tag} {n}")
+                    elif rng.random() < 0.5:
+                        out[i] = f"{tag} changed {n}"
+                    else:
+                        del out[i]
+                return out
+            base, mine, theirs = "\n".join(lines) + "\n", edit("mine"), edit("theirs")
+            once = merge_page("\n".join(theirs) + "\n", base, "\n".join(mine) + "\n")
+            for line in mine + theirs:
+                if line.startswith(("mine", "theirs")):
+                    self.assertIn(line, once)
+            size = len(once)
+            again = once
+            for _ in range(4):
+                again = merge_page(again, base, "\n".join(mine) + "\n")
+            self.assertLessEqual(len(again), size + 20)
+            for line in set(mine + theirs):
+                if line.startswith(("mine", "theirs")):
+                    self.assertEqual(again.split("\n").count(line), 1)
+
+    def test_t7_only_what_was_read_counts_as_taken(self):
+        page = self.vault / "Topics/T0/T0.md"
+        self.agent("Topics/T0/T0.md", "# T0", "# T0\n\nAgent.")
+        page.write_text(page.read_text().replace("Text 0.", "Text 0, one."))
+        server = Server(self.config)
+        real = server.vault._merge
+
+        def typing(relative, digest):
+            page.write_text(page.read_text().replace("one.", "one, two."))
+            return real(relative, digest)
+        with mock.patch.object(server.vault, "_merge", side_effect=typing):
+            server.sync_in()
+        server.sync_out()
+        self.cycle()
+        text = (self.wiki / "Topics/T0/T0.md").read_text()
+        self.assertIn("one, two.", text)
+        self.assertEqual((text.count("Text 0"), text.count("Agent.")), (1, 1))
+        self.settled()
+
+
 class Reviewing(Sandbox):
     overrides = {"MEMEX_REVIEWER": "1"}
 
@@ -629,7 +837,7 @@ class Bounded(unittest.TestCase):
     def test_n6_a_child_that_holds_the_pipes_does_not_hold_us(self):
         from memex.util import run_bounded
 
-        for script in ("sleep 30; true", "sleep 30 & exit 0", "sleep 30 >/dev/null & exit 0", "sleep 30 2>/dev/null & exit 0"):
+        for script in ("sleep 30; true", "sleep 30 & exit 0", "sleep 30 >/dev/null & exit 0", "sleep 30 2>/dev/null & exit 0", "setsid sleep 30; true"):
             started = time.time()
             try:
                 run_bounded(["sh", "-c", script], b"", 1000, 2)

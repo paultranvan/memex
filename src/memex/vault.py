@@ -32,6 +32,10 @@ def scan(root: Path) -> dict[str, str]:
         return result
     for relative in iter_files(root):
         try:
+            relative.encode("utf-8")
+        except UnicodeEncodeError:
+            continue                   # a name that git and the other machines could not write: it stays where it is
+        try:
             result[relative] = sha256_file(root / relative)
         except OSError:
             continue
@@ -63,6 +67,10 @@ class Vault:
         self.manifest_path = config.state_dir / "vault-manifest.json"
         self.base_dir = config.state_dir / "vault-base"
         self._draft: Optional[dict[str, str]] = None
+        self._bases: dict[str, bytes] = {}
+        self.blocked = ""
+        self.confirm_path = config.state_dir / "vault-confirm.json"
+        self.where_path = config.state_dir / "vault-where.json"
         self.shared = bool(config.get("MEMEX_STORE").strip())     # other machines write the same wiki
 
     @property
@@ -71,6 +79,9 @@ class Vault:
 
     def _manifest(self) -> Optional[dict[str, str]]:
         data = read_json(self.manifest_path, None)
+        where = (read_json(self.where_path, {}) or {}).get("path")
+        if where and self.dir is not None and where != str(self.dir):
+            return None                # another folder: what the manifest says is not about it
         return data if isinstance(data, dict) else None
 
     def import_changes(self) -> list[str]:
@@ -79,12 +90,16 @@ class Vault:
         The manifest is only written by `keep`, once the edits are really in the wiki (and published): a run that
         stops in between finds them in the vault again.
         """
-        self._draft = None
+        self._draft, self.blocked = None, ""
+        self._bases.clear()
         if not self.enabled:
             return []
         assert self.dir is not None
-        self.dir.mkdir(parents=True, exist_ok=True)
         manifest = self._manifest()
+        self.blocked = self._suspicious(manifest)
+        if self.blocked:
+            return []
+        self.dir.mkdir(parents=True, exist_ok=True)
         vault_now = scan(self.dir)
         changed: list[str] = []
         if manifest is None:
@@ -102,7 +117,7 @@ class Vault:
             if here == digest:
                 manifest[relative] = digest      # already in the wiki: it came here by the vault's own synchronisation
                 continue
-            if here and (self.shared or here != manifest.get(relative)) and self._was_here(relative, digest):
+            if here and self.shared and self._was_here(relative, digest):
                 # An older version of the page, to the byte: brought late by the vault's own synchronisation, not an edit.
                 # (On a wiki that lives on one machine, going back to an old version by hand is an edit like any other.)
                 manifest[relative] = digest
@@ -110,13 +125,15 @@ class Vault:
             if here and here != manifest.get(relative):
                 if relative.endswith(".md"):
                     # Edited here and changed elsewhere: both.
-                    if self._merge(relative, manifest.get(relative, "")):
+                    merged = self._merge(relative, manifest.get(relative, ""))
+                    if merged:
                         changed.append(relative)
-                        manifest[relative] = digest
-                    continue
-            if self._copy(self.dir / relative, self.wiki / relative):
+                        manifest[relative] = merged
+                        continue
+            taken = self._take(relative)
+            if taken:
                 changed.append(relative)
-                manifest[relative] = digest
+                manifest[relative] = taken
         for relative in list(manifest):
             if relative not in vault_now and relative not in MANAGED_FILES:
                 target = self.wiki / relative
@@ -128,22 +145,74 @@ class Vault:
         self._draft = manifest
         return changed
 
+    def _suspicious(self, manifest: Optional[dict[str, str]]) -> str:
+        """Why the vault must not be believed: pages that vanish all at once were not deleted one by one by somebody."""
+        if not manifest:
+            return ""
+        if not self.dir.is_dir():
+            return f"the vault folder is missing: {self.dir}"
+        pages = [p for p in manifest if p not in MANAGED_FILES]
+        gone = [p for p in pages if not (self.dir / p).exists()]
+        if (len(gone) > 5 and len(gone) > len(pages) // 5) or (len(pages) >= 3 and len(gone) == len(pages)):
+            confirmed = read_json(self.confirm_path, {}) or {}
+            if gone and confirmed.get("gone") == sorted(gone):
+                return ""
+            return f"{len(gone)} of the {len(pages)} pages disappeared from the vault at once"
+        return ""
+
+    def confirm(self) -> int:
+        """The person says that what disappeared really is to be deleted."""
+        manifest = self._manifest() or {}
+        gone = sorted(p for p in manifest if p not in MANAGED_FILES and not (self.dir / p).exists()) if self.dir and self.dir.is_dir() else []
+        write_json(self.confirm_path, {"gone": gone})
+        return len(gone)
+
+    def restore(self) -> int:
+        """The person wants the pages back: what is missing is written again from the wiki."""
+        if not self.enabled:
+            return 0
+        self.dir.mkdir(parents=True, exist_ok=True)
+        manifest = {p: d for p, d in (self._manifest() or {}).items() if (self.dir / p).exists()}
+        write_json(self.manifest_path, manifest)
+        self.blocked = ""
+        return self.export()
+
     def keep(self) -> None:
         """The imported edits are in the wiki."""
         if self._draft is not None:
             self._write_manifest(self._draft)
             self._draft = None
 
-    def _merge(self, relative: str, base_digest: str) -> bool:
-        """Edit of a page that the wiki changed meanwhile. Without a common version, both are kept whole."""
+    def _merge(self, relative: str, base_digest: str) -> str:
+        """Edit of a page that the wiki changed meanwhile. Without a common version, both are kept whole.
+
+        Returns the digest of what was read: the person may be typing, and only what was merged counts as taken.
+        """
         base = self._base(relative, base_digest) or b""
         try:
-            text = merge_page(*(data.decode("utf-8") for data in (
-                (self.wiki / relative).read_bytes(), base, (self.dir / relative).read_bytes())))
+            mine = (self.dir / relative).read_bytes()
+            text = merge_page((self.wiki / relative).read_text(encoding="utf-8"), base.decode("utf-8"), mine.decode("utf-8"))
         except (OSError, UnicodeDecodeError, ValueError):
-            return False
+            return ""
         atomic_write(self.wiki / relative, text)
-        return True
+        return self._hold(mine)
+
+    def _take(self, relative: str) -> str:
+        """The file as it is now, into the wiki."""
+        try:
+            if (self.dir / relative).stat().st_size > MAX_IMPORT:
+                return ""
+            data = (self.dir / relative).read_bytes()
+            atomic_write(self.wiki / relative, data)
+        except OSError:
+            return ""
+        return self._hold(data)
+
+    def _hold(self, data: bytes) -> str:
+        digest = hashlib.sha256(data).hexdigest()
+        if len(data) <= MAX_BASE:
+            self._bases[digest] = data
+        return digest
 
     # A copy of every page as it was at the last exchange: what a three-way merge starts from.
     def _base(self, relative: str, digest: str) -> Optional[bytes]:
@@ -162,6 +231,9 @@ class Vault:
         self.base_dir.mkdir(parents=True, exist_ok=True)
         have = {p.name for p in self.base_dir.iterdir()}
         for relative, digest in manifest.items():
+            if digest in wanted and digest not in have and digest in self._bases:
+                atomic_write(self.base_dir / digest, self._bases[digest])
+                have.add(digest)
             if digest in wanted and digest not in have:
                 for root in (self.dir, self.wiki):
                     try:
@@ -178,6 +250,8 @@ class Vault:
     def _write_manifest(self, manifest: dict[str, str]) -> None:
         self._remember(manifest)
         write_json(self.manifest_path, manifest)
+        write_json(self.where_path, {"path": str(self.dir)})
+        self.confirm_path.unlink(missing_ok=True)
 
     def _version(self, relative: str, digest: str) -> Optional[bytes]:
         """The content a digest stands for, in the history of the page."""
@@ -206,7 +280,7 @@ class Vault:
 
     def export(self) -> int:
         """Wiki → vault. Returns the number of files written or deleted."""
-        if not self.enabled:
+        if not self.enabled or self.blocked:
             return 0
         assert self.dir is not None
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -220,6 +294,9 @@ class Vault:
             current = vault_now.get(relative)
             if current == digest:
                 manifest[relative] = digest
+                continue
+            if current is None and previous.get(relative) and relative not in MANAGED_FILES:
+                manifest[relative] = previous[relative]      # deleted or renamed while the agents worked: the next import decides
                 continue
             human_edit = current is not None and not bootstrap and previous.get(relative) != current
             if human_edit and relative not in MANAGED_FILES:

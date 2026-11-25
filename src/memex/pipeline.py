@@ -64,7 +64,7 @@ def page_marks(text: str) -> set[str]:
     header = frontmatter.split(text)[0] + "\n"
     found: set[str] = set()
     for match in _MARK.finditer(header):
-        values = re.split(r"[,\n]", match.group(1).strip().strip("[]") + "\n" + match.group(2))
+        values = re.split(r"[,\n]", re.sub(r"(?m)(?:^|\s)#.*$", "", match.group(1) + "\n" + match.group(2)).strip().strip("[]"))
         found.update(v for v in (re.sub(r"^[ \t]*-?[ \t]*|[\"' \t\r]+", "", value) for value in values) if v and v not in ("null", "~"))
     return found
 
@@ -184,6 +184,14 @@ class Server:
         if not self.repo.is_clean():
             self.repo.reset_main_checkout()
         changed = self.vault.import_changes()
+        if self.vault.blocked:
+            stamp = self.config.state_dir / "vault-told.json"
+            if time.time() - (read_json(stamp, {}) or {}).get("at", 0) > 6 * 3600:
+                write_json(stamp, {"at": time.time()})
+                notify(self.config, "memex: the vault is not believed", (
+                    f"{self.vault.blocked}. Nothing is deleted from the wiki, and the vault is left alone. "
+                    "`memex server vault restore` puts the pages back, `memex server vault confirm` deletes them."))
+            eprint(f"memex: {self.vault.blocked}; the vault is left alone (memex server vault restore | confirm).")
         if changed:
             self.keep_marks(self.repo.dir, changed)
             index.write(self.repo.dir, load_wiki(self.repo.dir))

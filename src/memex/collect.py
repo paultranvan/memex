@@ -37,7 +37,6 @@ MAX_WAITING = 500
 PER_DAY = 300
 ACCEPT_S = 10
 STORED, KNOWN, REFUSED, UNSURE = 0, 10, 11, 12
-MAX_TRIES = 6
 BUDGET_S = 120
 
 
@@ -94,11 +93,11 @@ def fetch(config: Config, name: str, host: str) -> tuple[int, int]:
                     continue
                 handle = archive.extractfile(member)
                 result = _accept_apart(config, name, handle.read() if handle else b"")
-                if result == UNSURE and quota.tries(member.name) < MAX_TRIES:
-                    slow += 1                        # the fault may be ours (disk full, machine asleep): it stays there for now
+                if result == UNSURE:
+                    slow += 1                        # the fault may be ours (disk full, machine asleep): it stays there, whatever the time
                     continue
                 taken.append(member.name)
-                if result in (REFUSED, UNSURE):
+                if result == REFUSED:
                     refused += 1
                 else:
                     stored += result == STORED
@@ -127,15 +126,6 @@ class _Quota:
         self.count += 1
         self._save()
 
-    def tries(self, member: str) -> int:
-        """How many times this file could not be read, this one included."""
-        failed = self.data.setdefault("failed", {})
-        key = f"{self.name}/{member}"
-        failed[key] = int(failed.get(key, 0)) + 1
-        self.data["failed"] = dict(list(failed.items())[-200:])
-        self._save()
-        return failed[key]
-
     def _save(self) -> None:
         self.data[self.name] = {"day": self.day, "count": self.count}
         write_json(self.path, self.data)
@@ -152,7 +142,7 @@ def _accept_apart(config: Config, name: str, data: bytes) -> int:
         )
     except (subprocess.TimeoutExpired, OSError):
         return UNSURE
-    if proc.returncode in (-signal.SIGXCPU, -signal.SIGKILL):
+    if proc.returncode == -signal.SIGXCPU:
         return REFUSED                            # out of processor time: the text itself is at fault
     return proc.returncode if proc.returncode in (STORED, KNOWN, REFUSED) else UNSURE
 
@@ -161,7 +151,7 @@ def accept_main(config: Config, name: str, data: bytes) -> int:
     """`memex accept-segment`. Refusing is final, so it is only said of the text, never of what happens around it."""
     import resource
 
-    resource.setrlimit(resource.RLIMIT_CPU, (ACCEPT_S, ACCEPT_S + 2))
+    resource.setrlimit(resource.RLIMIT_CPU, (ACCEPT_S, ACCEPT_S + 20))
     resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
     if segment_mod.safe_token(name) != name:
         return REFUSED

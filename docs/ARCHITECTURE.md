@@ -193,7 +193,10 @@ the hash of each file at the last exchange, which tells who changed what:
 - the vault differs from the manifest: you edited it in Obsidian; the change is imported and
   committed under the `human` author;
 - the wiki differs from the vault: an agent changed it; the change is exported;
-- both changed: merged line by line; where both changed the same lines, both stay, yours first.
+- both changed: merged line by line. Where both changed the same lines, the new lines of both stay (yours
+  first) and what either of them took away goes; the header is merged key by key;
+- many pages vanish at once, or the folder is missing: the vault is not believed, nothing is deleted, and you
+  are told (`memex server vault restore` or `confirm`).
 
 If the manifest is lost, the wiki is authoritative: an old vault cannot overwrite it.
 

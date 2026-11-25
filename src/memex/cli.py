@@ -86,6 +86,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = ssub.add_parser("restore", help="bring back a deleted page or an older version")
     p.add_argument("path")
     p.add_argument("--rev", default="")
+    p = ssub.add_parser("vault", help="when many pages disappeared from the vault at once: put them back, or delete them for good")
+    p.add_argument("action", choices=["restore", "confirm"])
     p = ssub.add_parser("undo", help="take back what one commit of an agent did to the pages")
     p.add_argument("rev")
     p = ssub.add_parser("log", help="what the agents decided in your place, and why")
@@ -255,6 +257,15 @@ def _cmd_server(config: Config, args: argparse.Namespace) -> int:
             return 0
         only = _numbers(args.only) if args.only else None
         print(reviews.decide(args.id, only=only, skip=_numbers(args.skip) if args.skip else None))
+        return 0
+    if command == "vault":
+        from .util import file_lock
+
+        with file_lock(server.lock_path, wait=True):
+            if args.action == "restore":
+                print(f"{server.vault.restore()} file(s) written to the vault.")
+            else:
+                print(f"{server.vault.confirm()} page(s) will be deleted from the wiki by the next run.")
         return 0
     if command == "undo":
         print(undo(server, args.rev))

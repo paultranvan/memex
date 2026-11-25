@@ -8,10 +8,12 @@ import hashlib
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
@@ -146,8 +148,8 @@ def run(
         env=full_env,
         input=input,
         capture_output=True,
-        text=not binary,
         timeout=timeout,
+        **({} if binary else {"encoding": "utf-8", "errors": "replace"}),
     )
     if check and proc.returncode != 0:
         out = proc.stdout if not binary else proc.stdout.decode("utf-8", "replace")
@@ -191,10 +193,20 @@ def run_bounded(cmd: Sequence[str], data: bytes, limit: int, timeout: float, env
     try:
         for thread in threads:
             thread.start()
-        out = proc.stdout.read(limit + 1)
-        if len(out) > limit:
-            raise TooMuch("the answer is too large")
-        code = proc.wait(timeout=timeout)
+        # Read without trusting the pipe to close: whatever holds it, the time is ours.
+        out, deadline, fd = bytearray(), time.monotonic() + timeout, proc.stdout.fileno()
+        while True:
+            ready, _, _ = select.select([fd], [], [], max(deadline - time.monotonic(), 0))
+            if not ready:
+                raise subprocess.TimeoutExpired(cmd[0], timeout)
+            block = os.read(fd, 65_536)
+            if not block:
+                break
+            out += block
+            if len(out) > limit:
+                raise TooMuch("the answer is too large")
+        out = bytes(out)
+        code = proc.wait(timeout=max(deadline - time.monotonic(), 1))
         threads[1].join(2)
         if not timer.is_alive() and code < 0:
             raise subprocess.TimeoutExpired(cmd[0], timeout)
