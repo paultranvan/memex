@@ -1,4 +1,6 @@
 """End-to-end scenarios: host → server → wiki → vault → host, with a fake agent."""
+import contextlib
+import io
 import json
 import os
 import unittest
@@ -523,6 +525,51 @@ class EndToEnd(Sandbox):
         self.assertTrue((self.server_home / "wiki/Topics/Duplicate/Duplicate.md").exists())
         self.assertEqual(self.wiki(".memex/refusals.jsonl").count("\n"), 2)
         self.assertEqual(reviews.get(reviews.all()[0]["id"])["status"], "rejected")
+
+    def test_a_waiting_review_is_recalled_over_its_last_days(self):
+        from memex import cli
+
+        self.seed_for_review()
+        Reviews(Server(self.config)).run()
+        notices, stamp = self.server_home / "logs/notifications.log", self.server_home / "state/review-reminder.json"
+
+        def recalled(**settings):
+            """Sets the configuration, lets a day pass since the last reminder, and returns the reminders sent so far."""
+            self.set(**settings)
+            if stamp.exists():
+                stamp.write_text(json.dumps({"at": 0}), encoding="utf-8")
+            Reviews(Server(self.config)).remind_before_expiry()
+            return notices.read_text(encoding="utf-8").split("memex: a review waits for your answer\n")[1:]
+
+        self.assertEqual(recalled(), [])                                     # ten days ahead: too early
+        [first] = recalled(MEMEX_REVIEW_TTL_DAYS="2")
+        self.assertIn(": 2 action(s) and 1 question(s) wait for you. It expires in 1 day(s).\n\nReview ", first)
+        self.assertIn("1. [delete] Delete Duplicate.md", first)
+        Reviews(Server(self.config)).remind_before_expiry()                  # at most once a day
+        self.assertEqual(notices.read_text(encoding="utf-8").count("a review waits for your answer"), 1)
+        self.assertIn("wait for you. It expires in less than a day.\n", recalled(MEMEX_REVIEW_TTL_DAYS="1")[-1])
+        # past its time, it can still be answered until the curator's next run
+        self.assertIn("wait for you. Its time is up: the curator drops it on its next run.\n", recalled(MEMEX_REVIEW_TTL_DAYS="0")[-1])
+        self.assertEqual(len(recalled(MEMEX_REVIEW_REMIND_DAYS="0")), 3)     # turned off
+        # the server's ordinary run is what sends it
+        self.set(MEMEX_REVIEW_REMIND_DAYS="2")
+        stamp.write_text(json.dumps({"at": 0}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["--config", str(self.env_file), "server", "run"]), 0)
+        self.assertEqual(notices.read_text(encoding="utf-8").count("a review waits for your answer"), 4)
+        # an answered review is no longer recalled
+        Reviews(Server(self.config)).decide(reject_all=True)
+        self.assertEqual(len(recalled()), 4)
+
+    def test_a_curator_stopped_by_a_waiting_review_says_so(self):
+        self.seed_for_review()
+        reviews = Reviews(Server(self.config))
+        reviews.run()
+        self.assertEqual(reviews.run(), 0)
+        notices = (self.server_home / "logs/notifications.log").read_text(encoding="utf-8")
+        self.assertIn("wait for you. The curator does nothing until you answer. It expires in 9 day(s).\n", notices)
+        self.assertEqual(reviews.run(), 0)                                   # the same day: said once
+        self.assertEqual((self.server_home / "logs/notifications.log").read_text(encoding="utf-8"), notices)
 
     # ── backup and rebuild ────────────────────────────────────────────────
     def test_backup_then_rebuild_on_an_empty_server(self):

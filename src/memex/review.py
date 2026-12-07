@@ -480,17 +480,30 @@ class Reviews:
         text = f"Review {review['id']}: {len(left)} action(s) and {len(review.get('questions', []))} question(s) wait for you."
         if blocked:
             text += " The curator does nothing until you answer."
-        days = self.days_left(review)
-        if days is not None:
-            text += f" It expires in {days} day(s)."
+        remaining = self.time_left(review)
+        if remaining is not None:
+            text += (
+                " Its time is up: the curator drops it on its next run." if remaining <= 0
+                else " It expires in less than a day." if remaining < 86400
+                else f" It expires in {int(remaining // 86400)} day(s)."
+            )
         write_json(stamp, {"at": time.time()})
         notify(self.config, "memex: a review waits for your answer", text + "\n\n" + self.format(review))
 
-    def days_left(self, review: dict) -> Optional[int]:
+    def remind_before_expiry(self) -> None:
+        """On every run of the server: the curator's own reminder comes once a week, which may be days before the end."""
+        window = self.config.int("MEMEX_REVIEW_REMIND_DAYS") * 86400
+        review = self.pending() if window > 0 else None
+        remaining = self.time_left(review) if review else None
+        if remaining is not None and remaining <= window:
+            self.remind(review)
+
+    def time_left(self, review: dict) -> Optional[float]:
+        """Seconds before the review may expire: the curator drops it on its first run after that."""
         created = parse_ts(review.get("created"))
         if not created:
             return None
-        return max(int((created.timestamp() + self.config.int("MEMEX_REVIEW_TTL_DAYS") * 86400 - time.time()) // 86400), 0)
+        return created.timestamp() + self.config.int("MEMEX_REVIEW_TTL_DAYS") * 86400 - time.time()
 
     def format(self, review: dict) -> str:
         lines = [f"Review {review['id']} — {review.get('status')}"]

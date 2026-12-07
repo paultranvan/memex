@@ -210,7 +210,9 @@ def _cmd_server(config: Config, args: argparse.Namespace) -> int:
         print("Wiki created." if server.init() else "Wiki already in place.")
         return 0
     if command == "run":
-        return server.run()
+        code = server.run()
+        Reviews(server).remind_before_expiry()
+        return code
     if command == "weave":
         from .util import file_lock
 

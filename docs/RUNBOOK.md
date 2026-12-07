@@ -240,8 +240,13 @@ memex server review approve --except 2
 memex server review reject
 ```
 
-Nothing changes before you answer. A rejected action is not proposed again. Without an answer, the
-review expires after ten days and the curator starts again from scratch.
+Nothing changes before you answer. A rejected action is not proposed again. Without an answer for
+ten days (`MEMEX_REVIEW_TTL_DAYS`), the curator drops the review on its next run and starts again
+from scratch.
+
+A review is announced once, and is easily missed. You are reminded of it when a session starts,
+when the curator finds it still waiting, and once a day over its last two days
+(`MEMEX_REVIEW_REMIND_DAYS`, 0 to turn that off) until the curator drops it.
 
 The review may end with a warning:
 
@@ -269,6 +274,7 @@ they are tried again on the next run, and the limit has nothing to do with it.
 | What a session receives when it starts | `MEMEX_HOOK_MAX_CHARS`, `MEMEX_HOOK_RELATED` |
 | The number of actions per review | `MEMEX_CURATOR_MAX_ACTIONS` |
 | How many folders have their links checked per review | `MEMEX_CURATOR_LINK_FOLDERS` (a warning in the review tells you when it is too low) |
+| How long a review waits, and when its last reminders start | `MEMEX_REVIEW_TTL_DAYS`, `MEMEX_REVIEW_REMIND_DAYS` |
 | The curator's day | `server/install.sh --curate "Sun *-*-* 05:00:00"` |
 | The model | `MEMEX_AGENT_MODEL` |
 | The harness | `MEMEX_AGENT`, or `MEMEX_AGENT_EXTRACT_CMD` / `_READ_CMD` / `_EDIT_CMD` |

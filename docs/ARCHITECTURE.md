@@ -279,7 +279,9 @@ goes for a folder the agent failed on. See D45.
 It makes a read-only diagnosis, then applies each action in a separate commit, on a
 review branch. You receive the list; you answer "ok", "ok except 2" or "no". Approving carries the
 chosen commits over to `main`. A rejected action is recorded and is not proposed again. A review
-left unanswered expires after ten days. A deleted page stays in the history:
+left unanswered for ten days is dropped by the curator's next run. Until then you are reminded of
+it: when a session starts, when the curator finds it still waiting, and once a day over its last
+two days (`MEMEX_REVIEW_REMIND_DAYS`). See D51. A deleted page stays in the history:
 `memex server restore "Path/Page.md"`.
 
 ## 7. Security
@@ -679,6 +681,11 @@ written by two models do not merge: one starts again).
 
 **D50 — Untrusted sessions are fetched, checked and marked; a missing check holds everything.**
 *Ruled out:* not capturing them (it may be where all the work happens); trusting the extraction alone.
+
+**D51 — A waiting review is recalled until it is answered or dropped** (2026-12-07).
+*Why:* a review was announced once, by a notification that is gone in seconds, and the curator's own
+reminder comes with its weekly run, which may fall days before the end or after it. The server's
+ordinary run now recalls the review once a day over its last two days.
 
 ## 10. What is verified and what is not
 
