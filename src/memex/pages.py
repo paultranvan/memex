@@ -11,7 +11,8 @@ from . import frontmatter, i18n
 MANAGED_FILES = ("index.md", "log.md")        # kept by the code, never by an agent
 PROTECTED_FILES = ("AGENTS.md",)              # conventions: only the human may edit them
 
-_LINK = re.compile(r"!?\[\[([^\]\|#\n]+)(#[^\]\|\n]*)?(?:\|([^\]\n]*))?\]\]")
+# In a table, Obsidian writes the separator of the label as `\|`: the backslash belongs to neither the target nor the label.
+_LINK = re.compile(r"!?\[\[((?:[^\]\|#\n\\]|\\(?!\|))+)(#(?:[^\]\|\n\\]|\\(?!\|))*)?(?:\\?\|([^\]\n]*))?\]\]")
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 _H1 = re.compile(r"(?m)^# +(.+?)\s*$")
 

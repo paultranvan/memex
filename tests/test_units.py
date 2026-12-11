@@ -687,6 +687,20 @@ class WikiModel(Sandbox):
         self.assertEqual(list(report.as_dict()), ["problems", "broken_links", "orphans", "unlinked_mentions", "concept_candidates", "stats"])
         self.assertTrue(lint_summary(report).startswith("5 pages, 3 folders, 1 decisions; 2 problem(s), 1 broken link(s), "))
 
+    def test_a_link_in_a_table_escapes_its_separator(self):
+        root = self.server_home / "wiki"
+        write_pages(root, {
+            "Concepts/SSH.md": "---\ntype: concept\ntitle: SSH\nsummary: r\n---\n\n[[Topics/Remote/Remote]]\n",
+            "Topics/Remote/Remote.md": "---\ntype: topic\ntitle: Remote\nsummary: r\n---\n\n"
+                                       "| Tool | Notes |\n|---|---|\n| [[Concepts/SSH\\|SSH]] | [[Concepts/SSH#Keys\\|keys]] |\n",
+        })
+        body = load_wiki(root)["Topics/Remote/Remote.md"].body
+        self.assertEqual(links(body), [("Concepts/SSH", "SSH"), ("Concepts/SSH", "keys")])
+        self.assertEqual(unlink(r"| [[Concepts/SSH\|SSH]] | [[Concepts/SSH\|]] |"), "| SSH | SSH |")
+        self.assertEqual(links(r"[[Folder\Sub]]"), [(r"Folder\Sub", "")])      # a backslash elsewhere stays in the target
+        report = lint(root)
+        self.assertEqual((report.broken, report.orphans), ([], []))
+
     def test_most_shared_concepts_come_first_and_long_pages_are_flagged(self):
         root = self.server_home / "wiki"
 

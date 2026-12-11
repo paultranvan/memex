@@ -104,14 +104,10 @@ def ship(config: Config, report: Optional[ShipReport] = None) -> ShipReport:
         report.duplicate += len(answer.get("duplicate", []))
         for path in batch:
             if path.name in accepted:
-                target = config.sent / month / path.name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(path, target)
+                _move(path, config.sent / month / path.name)
             elif path.name in answer.get("rejected", {}):
                 report.rejected[path.name] = answer["rejected"][path.name]
-                target = config.data_dir / "rejected" / path.name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(path, target)
+                _move(path, config.data_dir / "rejected" / path.name)
     return report
 
 
@@ -173,6 +169,17 @@ def pull_backup(config: Config) -> Optional[Path]:
     for old in sorted(folder.glob("memex-*.tar.gz"))[: -max(config.int("MEMEX_BACKUP_KEEP"), 1)]:
         old.unlink(missing_ok=True)
     return target
+
+
+def _move(path: Path, target: Path) -> None:
+    """Out of the outbox. Two synchronisations may send the same segment at once (the end of a session and the timer):
+    the server keeps it once, and the one that comes second finds it already moved."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(path, target)
+    except FileNotFoundError:
+        if path.exists():
+            raise
 
 
 def sync(config: Config, force: tuple[str, ...] = (), force_all: bool = False, quiet: bool = False) -> int:

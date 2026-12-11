@@ -4,6 +4,7 @@ import io
 import json
 import os
 import unittest
+import unittest.mock
 
 from helpers import Sandbox, git
 
@@ -185,6 +186,27 @@ class EndToEnd(Sandbox):
         self.assertEqual(len(archived), 1)
         self.assertIn("Note to record in the wiki (explicit capture):", archived[0].read_text(encoding="utf-8"))
         self.assertTrue(any("Keep git" in p.read_text(encoding="utf-8") for p in (self.server_home / "wiki/Topics").rglob("*.md")))
+
+    def test_two_syncs_sending_the_same_segment_do_not_fail(self):
+        """The end of a session and the timer may ship the same outbox at once: the one that comes second finds
+        the segment already moved out of the outbox."""
+        from memex import ship as ship_mod
+        write_note(self.config, "DECISION: Keep git | We keep git for the wiki. | To undo a whole run.", cwd=str(self.root))
+        real_gate = ship_mod.Transport.gate
+
+        def gate_then_the_other_sync_moves_it(transport, *args, **kwargs):
+            answer = real_gate(transport, *args, **kwargs)
+            for path in self.config.outbox.glob("*.md"):
+                target = self.config.sent / "elsewhere" / path.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(path, target)
+            return answer
+
+        with unittest.mock.patch.object(ship_mod.Transport, "gate", gate_then_the_other_sync_moves_it):
+            report = ship(self.config)
+        self.assertEqual((report.sent, report.error), (1, ""))
+        self.assertEqual(list(self.config.outbox.glob("*.md")), [])
+        self.assertEqual(len(Server(self.config).pending()), 1)
 
     # ── the vault and human edits ─────────────────────────────────────────
     def test_human_edit_in_vault_is_imported_and_wins(self):
