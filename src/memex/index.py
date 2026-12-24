@@ -121,6 +121,41 @@ def related(pages: dict[str, Page], folder: str) -> list[Page]:
     return [pages[path] for path in sorted(weight, key=lambda p: (-weight[p], p.lower()))]
 
 
+def session_pages(pages: dict[str, Page], folder: str) -> list[Page]:
+    """The pages a session on `folder` is pointed to when it starts, in this order:
+
+    1. the folder's own pages other than its living page and its decisions, in the order the living
+       page links them, then by path;
+    2. the folder's active decisions, the most recent first;
+    3. the pages outside the folder that are linked with it (`related`), without the concept pages
+       and without the decisions that were replaced or abandoned.
+
+    Measured on two machines (2026-12-24), sessions read the folder's own pages and decisions far
+    more than its neighbours, and reach concept pages by searching, almost never from this list.
+    """
+    loc = i18n.current()
+    resolve = LinkIndex(list(pages)).resolve
+    outside = [
+        p for p in related(pages, folder)
+        if p.path.split("/")[0] != loc.concepts and not (p.is_decision and p_status(p) != loc.status("active"))
+    ]
+    pages = content_pages(pages)
+    main = main_page(folder, pages)
+    order: dict[str, int] = {}
+    for target, _ in links(main.body) if main else ():
+        order.setdefault(resolve(target), len(order))
+    inside = [p for p in pages.values() if p.folder == folder and p is not main]
+    own = sorted(
+        (p for p in inside if not p.is_decision),
+        key=lambda p: (order.get(p.path, len(order)), p.path.lower()),
+    )
+    decisions = sorted(
+        (p for p in inside if p.is_decision and p_status(p) == loc.status("active")),
+        key=lambda p: (str(p.meta.get(i18n.K_DATE) or p.stem[:10]), p.path), reverse=True,
+    )
+    return own + decisions + outside
+
+
 def compact(pages: dict[str, Page], limit: int = 12000, long_page: int = 0, long_living: int = 0) -> str:
     """Short list of the pages (path, title, summary) given to the agents to find their way around.
 

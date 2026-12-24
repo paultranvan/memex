@@ -1,7 +1,7 @@
 """Session hooks, shared by Claude Code and Codex.
 
 `session-start`: prints the living page of the current project and the list of
-the pages linked with it (both enter the agent's context) and starts a sync in
+the pages worth reading next, its own then its neighbours' (both enter the agent's context) and starts a sync in
 the background, without ever making the session wait. `session-end`: forces the sweep of the session that has just
 ended, so that the wiki is up to date a few minutes later.
 """
@@ -49,13 +49,16 @@ def spawn_sync(config: Config, sessions: tuple[str, ...] = (), throttle: bool = 
     return True
 
 
-RELATED_HEADER = "Related pages elsewhere in the wiki (not loaded: read the ones this session needs):"
+RELATED_HEADER = (
+    "Related pages, this project's own first, then elsewhere in the wiki "
+    "(not loaded: read the ones this session needs):"
+)
 RELATED_SUMMARY = 160  # characters kept of each summary
 
 
 def related_block(pages: dict[str, Page], folder: str, count: int, budget: int) -> str:
-    """One line per page linked with the folder: its path and its summary. The pages themselves are not loaded."""
-    found = index.related(pages, folder)
+    """One line per page worth pointing to (`index.session_pages`): its path and its summary. The pages are not loaded."""
+    found = index.session_pages(pages, folder)
     lines, size = [], len(RELATED_HEADER)
     for page in found[:max(count, 0)]:
         text = page.summary or page.title

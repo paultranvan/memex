@@ -147,9 +147,11 @@ class FrenchEndToEnd(Sandbox):
             self.assertIn('# Memory of project "Solitaire" (from earlier sessions)', context)
             self.assertIn("Scores côté serveur", context)
             self.assertIn("detailed decision records: `Projets/Solitaire/Décisions/`", context)
-            self.assertIn(                              # the pages the weaver linked with the project, not loaded
-                "\n\n---\nRelated pages elsewhere in the wiki (not loaded: read the ones this session needs):\n"
-                "- `Concepts/Tailscale.md` — Notion shared by 2 folders.\n- `Projets/Atlas/Atlas.md` — Page of Atlas.\n\n"
+            self.assertIn(                              # its own decisions, then the pages linked with it; no concept
+                f"\n\n---\n{hook.RELATED_HEADER}\n"
+                "- `Projets/Solitaire/Décisions/2026-11-12 Scores côté serveur.md` — Les scores sont stockés sur le serveur.\n"
+                "- `Projets/Solitaire/Décisions/2026-11-10 Sauvegardes en JSON.md` — Les parties sont sauvegardées en JSON.\n"
+                "- `Projets/Atlas/Atlas.md` — Page of Atlas.\n\n"
                 "Source: memex wiki, read-only (", context,
             )
 
