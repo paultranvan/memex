@@ -17,6 +17,7 @@ Un élément par information, d'un de ces types :
 - Sois sélectif. La plupart des sessions ne contiennent rien de durable : renvoie alors une liste vide. Dans le doute, n'ajoute pas l'élément.
 - N'invente rien. Chaque élément doit être explicitement soutenu par le condensé.
 - Une proposition de l'agent que la personne n'a ni acceptée ni mise en œuvre n'est pas une décision. Si elle a de la valeur, c'est au plus une `synthesis`.
+- Une `decision` est un choix que quelqu'un pourrait vouloir rouvrir dans quelques mois, et qui contraint la suite au-delà de la fonctionnalité pour laquelle il a été fait. L'apparence d'un écran, le nom d'une commande ou d'un champ, la valeur d'un réglage n'en sont pas : laisse-les de côté quand le code les montre ; quand la raison ne se lit pas dans le code, garde-la comme `fact`.
 - Si la personne demande explicitement de noter ou de retenir quelque chose (« note cette décision », « retiens que… », ou un condensé de source `note`), crée l'élément et mets `"explicit": true`.
 - Écris en français, de façon autonome : quelqu'un qui n'a pas vu la session doit comprendre. Pas de « dans cette session », pas de « l'utilisateur ».
 - Ce qui se lit directement dans le code du projet (noms de fonctions, détail d'un correctif banal) n'est pas à garder. Le pourquoi, si.

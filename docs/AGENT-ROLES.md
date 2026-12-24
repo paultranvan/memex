@@ -80,7 +80,8 @@ the other machines).
 - **Guardrails on the diff.** The code compares what the agent changed with what its role allows
   (the "May" and "May not" rows above). A change out of scope is reverted or fails the call. The
   archivist and the weaver then get one more attempt, with the list of faults; a curator action
-  that fails is left out of the review.
+  that fails is left out of the review. The archivist is also sent back, once, when it leaves a
+  living page over its limit and longer than it found it; what it hands in then is taken as it is.
 - **Reserved files.** `index.md`, `log.md` and `Journal/` are written by the code, and `AGENTS.md`
   by you. An agent's change there is reverted.
 - **A sandbox.** When bubblewrap is available, each call runs with the system read-only, apart

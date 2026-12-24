@@ -244,6 +244,31 @@ class EndToEnd(Sandbox):
         self.assertEqual(len(integrations), 3)   # 1 for solitaire, 2 for the second one (rejection, then retry)
         self.assertEqual([c["retry"] for c in integrations], [False, False, True])   # the retry carries the feedback
 
+    def test_a_living_page_left_too_long_is_sent_back_once_then_taken_as_it_is(self):
+        self.set(MEMEX_LIVING_PAGE_CHARS="60")
+        self.solitaire_session()
+        self.host_sync()
+        self.assertEqual(self.server_run(), 0)
+        integrations = [c for c in self.agent_calls() if c["role"] == "integrate"]
+        self.assertEqual([c["retry"] for c in integrations], [False, True])
+        self.assertIn("Server-side scores", self.wiki("Projects/Solitaire/Solitaire.md"))   # the session is not lost
+
+    def test_an_archivist_sent_back_for_a_long_living_page_files_the_detail_elsewhere(self):
+        self.set(MEMEX_LIVING_PAGE_CHARS="60")
+        os.environ["FAKE_AGENT_MODE"] = "aside_on_retry"
+        self.solitaire_session()
+        self.host_sync()
+        self.assertEqual(self.server_run(), 0)
+        self.assertEqual([c["retry"] for c in self.agent_calls() if c["role"] == "integrate"], [False, True])
+        self.assertNotIn("WebSocket", self.wiki("Projects/Solitaire/Solitaire.md"))
+        self.assertIn("WebSocket", self.wiki("Projects/Solitaire/Notes.md"))
+        # under its limit, a living page may grow: no second call
+        self.set(MEMEX_LIVING_PAGE_CHARS="5000")
+        self.atlas_session()
+        self.host_sync()
+        self.assertEqual(self.server_run(), 0)
+        self.assertEqual([c["retry"] for c in self.agent_calls() if c["role"] == "integrate"], [False, True, False])
+
     def test_persistent_failure_ends_in_quarantine_without_touching_the_wiki(self):
         self.solitaire_session()
         self.host_sync()

@@ -39,6 +39,8 @@ def _see_also() -> re.Pattern:
 @dataclass
 class Verdict:
     errors: list[str] = field(default_factory=list)
+    # Faults worth one more attempt, accepted if they are still there after it.
+    retry: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     touched: list[str] = field(default_factory=list)
     added: list[str] = field(default_factory=list)
@@ -53,7 +55,7 @@ class Verdict:
         return bool(self.touched or self.deleted)
 
     def feedback(self) -> str:
-        return "\n".join(f"- {line}" for line in self.errors)
+        return "\n".join(f"- {line}" for line in self.errors + self.retry)
 
 
 def normalize_for_links(text: str) -> tuple[dict, str]:
@@ -91,6 +93,13 @@ def _decision_change_allowed(old: str, new: str) -> bool:
     return all(old_meta.get(k) == new_meta.get(k) for k in keys if k not in mutable)
 
 
+def is_living_path(path: str) -> bool:
+    """`Projects/Name/Name.md` or `Topics/Name/Name.md`: the page a session on the folder starts with."""
+    loc = i18n.current()
+    parts = path.split("/")
+    return len(parts) == 3 and parts[0] in (loc.projects, loc.topics) and parts[2] == f"{parts[1]}.md"
+
+
 def _fix_names(repo: WikiRepo, cwd: Path, base: str, verdict: Verdict) -> None:
     """A file added with a character Obsidian mobile rejects (`:`…) is renamed, and the links follow."""
     content_dirs = i18n.current().content_dirs
@@ -123,9 +132,13 @@ def _fix_names(repo: WikiRepo, cwd: Path, base: str, verdict: Verdict) -> None:
 
 def validate(
     repo: WikiRepo, cwd: Path, base: str, role: str, today: str, max_page_chars: int = 12000,
-    links_only: bool = False,
+    links_only: bool = False, living_page_chars: int = 0,
 ) -> Verdict:
-    """`links_only`: the curator applies a `link` action, which may change links and nothing else."""
+    """`links_only`: the curator applies a `link` action, which may change links and nothing else.
+
+    `living_page_chars`: the archivist is sent back once when it leaves a living page both over this
+    limit and longer than it found it.
+    """
     assert role in ROLES
     loc = i18n.current()
     verdict = Verdict()
@@ -242,6 +255,17 @@ def validate(
             verdict.warnings.append(f"{path}: no `{loc.k_summary}` field in the header")
         if len(page.body) > max_page_chars:
             verdict.warnings.append(f"{path}: long page ({len(page.body)} characters)")
+        if role == "archivist" and living_page_chars and is_living_path(path) and len(page.body) > living_page_chars:
+            before = len(parse_page(path, repo.show(base, path, cwd=cwd) or "").body) if status != "A" else 0
+            if len(page.body) > before:
+                verdict.retry.append(
+                    f"{path}: this living page is loaded whole at the start of every session, and you left it at "
+                    f"{len(page.body)} characters (it was {before}; {living_page_chars} at most). Bring it back to "
+                    f"{max(before, living_page_chars)} characters or fewer: put the new material in a supplementary "
+                    "page of the folder and leave one line with the link, keep a dozen entries at most in its list "
+                    "of decisions (the records stay in the folder), and tighten the lines you touch without "
+                    "dropping a fact."
+                )
         verdict.touched.append(path)
         if status == "A":
             verdict.added.append(path)

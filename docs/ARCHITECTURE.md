@@ -712,6 +712,23 @@ approval: that question is asked to the person on purpose.
 The same command no longer calls a machine without a server a fault when a trusted machine comes and
 fetches its sessions (D50): it says when that last happened, and complains after three days.
 
+**D54 — The archivist is sent back once when it leaves a living page longer and over its limit** (2026-12-25).
+*Amends D43.* The limit of a living page (5,000 characters) was only a sentence in the archivist's
+prompt and a line in the curator's weekly report. Five weeks after D43, the living pages of the three most
+active projects held 13,000 to 17,000 characters, written by the archivist with that sentence in
+front of it, and the session-start hook, which stops at 8,000, cut them in the middle of their list
+of decisions. A living page that is over its limit and longer than the archivist found it now sends
+the work back once, with the figures and what to do: the new material in a supplementary page, a
+dozen decisions at most in the list, the lines touched tightened. A second attempt is taken as it
+is: a session is never lost over the length of a page, and bringing a long page back under its limit
+stays the curator's work, which the person or the reviewer checks.
+*Ruled out:* failing the session (it would end in quarantine for a matter of form); letting the
+archivist condense a whole page unattended (nothing would check what it dropped); cutting the page
+more cleverly in the hook (it hides the growth instead of stopping it).
+The prompts change with it: a choice about one screen, one name or one setting is no longer a
+decision record but a line in the page of its theme. On the author's wiki, 185 records in five
+weeks, 179 of them active, many of that kind. These prompt changes have not run with a real model.
+
 ## 10. What is verified and what is not
 
 **2026-11-25** (several machines, reviewer, untrusted sessions):

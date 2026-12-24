@@ -10,6 +10,7 @@ the prompt templates (`prompts/<lang>/`) and from the i18n strings.
 
 FAKE_AGENT_MODE simulates the misbehaviours the guardrails must stop:
 fail, fail_work, garbage, silent, delete, delete_once, edit_decision, outside,
+aside_on_retry (the archivist, sent back for a living page left too long, files the items in another page),
 rewrite (the weaver, or the curator on a `link` action, changes the text), no_concepts,
 no_findings (the curator reports on no folder's links), half_condensed (the curator needs two passes), review_lost, review_added,
 review_lazy (the reviewer says it did not read), review_garbage, lossy and
@@ -131,6 +132,7 @@ def integrate() -> None:
         kind = "project" if folder.split("/")[0] == loc.projects else "topic"
         main.write_text(page(kind, name, f"Page of {name}.", f"# {name}\n\n## In brief\n\nTest folder."), encoding="utf-8")
     text = main.read_text(encoding="utf-8")
+    kept = text
     for item in items:
         if item["kind"] == "decision":
             record = Path(folder) / loc.decisions / f"{date} {item['title']}.md"
@@ -149,6 +151,10 @@ def integrate() -> None:
     if any(item["entities"] for item in items) and f"{loc.k_entities}:" not in text:
         entities = sorted({e for item in items for e in item["entities"]})
         text = text.replace("---\n\n", f"{loc.k_entities}:\n" + "".join(f"  - {e}\n" for e in entities) + "---\n\n", 1)
+    if MODE == "aside_on_retry" and retried:
+        notes = Path(folder) / "Notes.md"
+        notes.write_text(page("synthesis", "Notes", f"Notes of {name}.", text[len(kept):].strip()), encoding="utf-8")
+        text = kept
     main.write_text(text, encoding="utf-8")
     if MODE == "delete_once" and not retried or MODE == "delete":
         victims = [p for p in existing if p != main and p.exists()]
