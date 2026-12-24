@@ -687,6 +687,20 @@ written by two models do not merge: one starts again).
 reminder comes with its weekly run, which may fall days before the end or after it. The server's
 ordinary run now recalls the review once a day over its last two days.
 
+**D52 — The hook points first to the project's own pages; concept pages leave the list** (2026-12-24).
+*Amends D42.* Measured on two machines (forge: 44 sessions that received the project's page; the
+author's computer: 15), 1 to 3 % of the related pages listed were opened afterwards, and almost
+all of them were concept pages, which take the first places because they are the most linked. What
+the sessions did read, found by searching the wiki, were the folder's own pages and decisions, then
+the pages and decisions of neighbouring folders. The list now gives the folder's own pages (in the
+order its living page links them), its active decisions (the most recent first), then the pages
+outside the folder linked with it, without concept pages and without replaced or abandoned decisions.
+*Ruled out:* reweighting the links, with concept pages as bridges between folders, tried on the
+author's wiki: it raised unrelated pages as often as useful ones.
+*How it is measured:* `memex usage` reads this machine's transcripts and prints, without a prompt or
+a command, how the sessions used the wiki: the related pages opened, the pages read by kind, the
+share of tool calls on the wiki. Sessions about memex or the wiki itself are left out of the totals.
+
 ## 10. What is verified and what is not
 
 **2026-11-25** (several machines, reviewer, untrusted sessions):
