@@ -1183,7 +1183,7 @@ class Hooks(Sandbox):
         })
         return repo
 
-    def test_context_lists_the_pages_linked_with_the_project_in_either_direction(self):
+    def test_context_lists_the_project_s_own_pages_then_the_pages_linked_with_it(self):
         repo = self.linked_wiki()
         context = hook.project_context(self.config, str(repo))
         page, _, rest = context.partition("\n\n---\n")
@@ -1191,30 +1191,58 @@ class Hooks(Sandbox):
         block, _, source = rest.partition("\n\nSource: memex wiki, read-only (")
         self.assertTrue(source)
         lines = block.splitlines()
-        # The most linked first (SQLite: one link out, two in), then by path. The pages of the folder
-        # itself, the journal and a page two links away are not listed.
+        # The folder's own pages, its decisions, then the pages outside linked with it in either
+        # direction. Concept pages, the journal and a page two links away are not listed.
         self.assertEqual(lines[:4], [
-            "Related pages elsewhere in the wiki (not loaded: read the ones this session needs):",
-            "- `Concepts/SQLite.md` — An embedded database.",
-            "- `Concepts/systemd.md` — Runs the services.",
-            "- `Projects/Chess/Chess.md` — Chess",                    # no summary: the title
+            hook.RELATED_HEADER,
+            "- `Projects/Solitaire/Scores.md` — How scores are kept.",
+            "- `Projects/Solitaire/Decisions/2026-11-12 Dark theme.md` — Dark theme",   # no summary: the title
+            "- `Projects/Chess/Chess.md` — Chess",
         ])
+        self.assertNotIn("Concepts/", block)
         self.assertEqual(len(lines), 5)
         prefix = "- `Topics/Hosting/Hosting.md` — Where the games are hosted and how each machine is set up and how"
         self.assertTrue(lines[4].startswith(prefix))
         self.assertTrue(lines[4].endswith("…"))                         # a long summary is cut between two words
         self.assertLessEqual(len(lines[4]), len("- `Topics/Hosting/Hosting.md` — ") + hook.RELATED_SUMMARY + 1)
 
+    def test_session_pages_order_the_folder_s_own_pages_and_leave_out_stale_decisions(self):
+        from memex.index import session_pages
+        from memex.pages import load_wiki
+
+        write_pages(self.config.wiki_clone, {
+            "Projects/P/P.md": "---\ntype: project\ntitle: P\n---\n\nSee [[Projects/P/Zeta]], then [[Projects/P/Alpha]].\n",
+            "Projects/P/Alpha.md": "---\ntype: project\ntitle: Alpha\n---\n\nText.\n",
+            "Projects/P/Beta.md": "---\ntype: project\ntitle: Beta\n---\n\nNot linked from the living page.\n",
+            "Projects/P/Zeta.md": "---\ntype: project\ntitle: Zeta\n---\n\nText.\n",
+            "Projects/P/Decisions/2026-11-01 Old.md": "---\ntype: decision\ntitle: Old\ndate: 2026-11-01\n---\n\nText.\n",
+            "Projects/P/Decisions/2026-12-01 New.md": "---\ntype: decision\ntitle: New\ndate: 2026-12-01\n---\n\nText.\n",
+            "Projects/P/Decisions/2026-10-01 Gone.md": (
+                "---\ntype: decision\ntitle: Gone\ndate: 2026-10-01\nstatus: superseded\n---\n\nText.\n"
+            ),
+            "Topics/T/T.md": "---\ntype: topic\ntitle: T\n---\n\nAbout [[Projects/P/P|P]].\n",
+            "Topics/T/Decisions/2026-11-05 Dropped.md": (
+                "---\ntype: decision\ntitle: Dropped\ndate: 2026-11-05\nstatus: abandoned\n---\n\nFor [[Projects/P/P|P]].\n"
+            ),
+            "Concepts/Tool.md": "---\ntype: concept\ntitle: Tool\n---\n\nUsed by [[Projects/P/P|P]] and [[Projects/P/Alpha]].\n",
+        })
+        found = [p.path for p in session_pages(load_wiki(self.config.wiki_clone), "Projects/P")]
+        self.assertEqual(found, [
+            "Projects/P/Zeta.md", "Projects/P/Alpha.md", "Projects/P/Beta.md",   # in the living page's order, then by path
+            "Projects/P/Decisions/2026-12-01 New.md", "Projects/P/Decisions/2026-11-01 Old.md",
+            "Topics/T/T.md",
+        ])
+
     def test_related_pages_are_capped_by_count_and_by_room_and_can_be_turned_off(self):
         repo = self.linked_wiki()
         self.set(MEMEX_HOOK_RELATED="1")
         self.assertIn(
-            ":\n- `Concepts/SQLite.md` — An embedded database.\n"
+            ":\n- `Projects/Solitaire/Scores.md` — How scores are kept.\n"
             "- … and 3 more: search the wiki for links to `Projects/Solitaire`\n\nSource: memex wiki",
             hook.project_context(self.config, str(repo)),
         )
-        # A quarter of the room at most: here 225 characters, which the long fourth line does not fit in.
-        self.set(MEMEX_HOOK_RELATED="8", MEMEX_HOOK_MAX_CHARS="900")
+        # A quarter of the room at most: here 300 characters, which the long fourth line does not fit in.
+        self.set(MEMEX_HOOK_RELATED="8", MEMEX_HOOK_MAX_CHARS="1200")
         context = hook.project_context(self.config, str(repo))
         self.assertIn("- `Projects/Chess/Chess.md` — Chess\n- … and 1 more: search the wiki for links to `Projects/Solitaire`\n\nSource", context)
         self.assertNotIn("Topics/Hosting/Hosting.md", context)
@@ -1230,18 +1258,18 @@ class Hooks(Sandbox):
         pages = {
             ".memex/projects.json": json.dumps({"github.com/me/solitaire": "Projects/Solitaire"}),
             "Projects/Solitaire/Solitaire.md": "---\ntype: project\ntitle: Solitaire\n---\n\n" + body + "The last line.\n"
-            + "".join(f"[[Concepts/A fairly long concept name number {n}]] " for n in range(8)),
+            + "".join(f"[[Topics/T{n}/T{n}]] " for n in range(8)),
         }
         for n in range(8):
-            pages[f"Concepts/A fairly long concept name number {n}.md"] = (
-                "---\ntype: concept\ntitle: Concept\nsummary: " + "a summary that goes on and on, " * 8 + "\n---\n\nText.\n"
+            pages[f"Topics/T{n}/T{n}.md"] = (
+                "---\ntype: topic\ntitle: Topic\nsummary: " + "a summary that goes on and on, " * 8 + "\n---\n\nText.\n"
             )
         write_pages(self.config.wiki_clone, pages)
         context = hook.project_context(self.config, str(repo))
         self.assertLessEqual(len(context), int(DEFAULTS["MEMEX_HOOK_MAX_CHARS"]))
         self.assertNotIn("page truncated", context)
         self.assertIn("The last line.", context)
-        self.assertEqual(context.count("\n- `Concepts/A fairly long concept name number "), 8)
+        self.assertEqual(context.count("\n- `Topics/T"), 8)
         self.assertNotIn("more: search the wiki", context)
 
     def test_a_wiki_that_cannot_be_read_still_gives_the_project_page(self):
