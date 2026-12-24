@@ -701,6 +701,17 @@ author's wiki: it raised unrelated pages as often as useful ones.
 a command, how the sessions used the wiki: the related pages opened, the pages read by kind, the
 share of tool calls on the wiki. Sessions about memex or the wiki itself are left out of the totals.
 
+**D53 — `memex doctor` checks that the hook ran, not that it is written** (2026-12-25).
+*Why:* Codex runs a hook only once the person approved it, and asks in a terminal only. On a machine
+where a cockpit starts Codex, the hook was in `hooks.json`, `memex status` said so, and none of 27
+sessions had received its project's page. The doctor now reads the latest transcripts of each agent:
+of its last five sessions started in a project that has a page, how many received it; none is a
+fault, with what to do. *Ruled out:* reading Codex's own record of approved hooks (its format is
+not ours to rely on); approving the hook for the person, or passing Codex its flag that skips the
+approval: that question is asked to the person on purpose.
+The same command no longer calls a machine without a server a fault when a trusted machine comes and
+fetches its sessions (D50): it says when that last happened, and complains after three days.
+
 ## 10. What is verified and what is not
 
 **2026-11-25** (several machines, reviewer, untrusted sessions):
@@ -759,7 +770,9 @@ share of tool calls on the wiki. Sessions about memex or the wiki itself are lef
 - The full pipeline with Codex as the writer (only its individual calls were).
 - The English versions of the prompts changed or added on 2026-11-18 (`integrate`, `curate-diagnose`,
   `curate-apply`, `curate-links`) with a real model: they have only run against the fake agent.
-- The injection of the `SessionStart` hook in Codex (a bug report exists for one version).
+- The injection of the `SessionStart` hook in Codex, beyond what the transcripts show: on the author's
+  computer Codex sessions carry the page; on a machine where Codex is only started by a cockpit the
+  hook had never been approved and none of 27 sessions received it (D53).
 - The path without systemd (cron), macOS, and the real formats of the ChatGPT and claude.ai
   exports.
 

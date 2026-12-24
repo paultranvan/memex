@@ -153,7 +153,7 @@ def codex(config: Config, binary: str, install: bool = True) -> list[str]:
         _backup(hooks_path)
         atomic_write(hooks_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         done.append("Codex: SessionStart hook " + (
-            "installed (Codex will ask you to approve it the next time it starts)" if install else "removed"
+            "installed (it does not run until you approve it: Codex asks the next time it starts in a terminal)" if install else "removed"
         ))
     if set_pointer(folder / "AGENTS.md", pointer(config) if install else None):
         done.append("Codex: pointer " + ("added to" if install else "removed from") + " AGENTS.md")

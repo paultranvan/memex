@@ -1287,9 +1287,9 @@ class Usage(Sandbox):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
 
-    def claude_session(self, name: str, prompt: str, commands: list[str], context: str = "") -> None:
+    def claude_session(self, name: str, prompt: str, commands: list[str], context: str = "", cwd: str = "/work/fleet") -> None:
         wiki = self.config.wiki_clone
-        entries: list[dict] = [{"type": "user", "timestamp": "2026-12-20T10:00:00Z", "cwd": "/work/fleet",
+        entries: list[dict] = [{"type": "user", "timestamp": "2026-12-20T10:00:00Z", "cwd": cwd,
                                 "message": {"role": "user", "content": prompt}}]
         if context:
             entries.insert(0, {"type": "attachment", "timestamp": "2026-12-20T09:59:59Z",
@@ -1351,6 +1351,41 @@ class Usage(Sandbox):
 
         self.assertIn("sessions            : 0 (0 about memex", usage.report(usage.measure(self.config)))
 
+    def test_doctor_tells_a_hook_that_is_wired_in_but_never_runs(self):
+        from memex import usage
+        from memex.util import parse_ts, write_json
+
+        repo = self.make_repo("fleet", "git@github.com:me/fleet.git")
+        wiki = self.config.wiki_clone
+        write_pages(wiki, {"Projects/Fleet/Fleet.md": "---\ntype: project\ntitle: Fleet\n---\n\nText.\n"})
+        write_json(wiki / ".memex" / "projects.json", {"github.com/me/fleet": "Projects/Fleet"})
+        context = '# Memory of project "Fleet" (from earlier sessions)\n\nText.'
+        self.claude_session("a", "Enrol the new server in the fleet please", ["ls"], context, cwd=str(repo))
+        self.claude_session("b", "A session somewhere else, with no page", ["ls"], cwd=str(self.root))
+        self.write_jsonl(self.codex / "2026/12/20/rollout-2026-12-20T10-00-00-0000.jsonl", [
+            {"type": "session_meta", "timestamp": "2026-12-20T10:00:00Z", "payload": {"cwd": str(repo)}},
+            {"type": "event_msg", "timestamp": "2026-12-20T10:00:01Z", "payload": {"type": "item_completed", "item": {
+                "type": "UserMessage", "content": [{"type": "text", "text": "Why does the apply fail on Mondays?"}]}}},
+        ])
+        self.assertEqual(usage.start_page_reach(self.config, "claude"), (1, 1))
+        self.assertEqual(usage.start_page_reach(self.config, "codex"), (1, 0))
+
+        (self.root / "claude-home").mkdir()
+        (self.root / "codex-home").mkdir()
+        integrate.claude(self.config, "memex")
+        integrate.codex(self.config, "memex")
+        # a machine that reaches no server, whose sessions a trusted machine comes and fetches
+        self.set(MEMEX_SERVER_SSH="")
+        write_json(self.config.data_dir / "last-collect.json", {"at": "2026-12-24T23:19:01Z", "count": 1})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch("memex.cli.now", return_value=parse_ts("2026-12-25T01:30:00Z")), \
+                mock.patch("memex.cli.shutil.which", side_effect=lambda name: None if name == "systemctl" else "/usr/bin/" + name):
+            self.assertEqual(cli.cmd_doctor(self.config), 1)
+        lines = out.getvalue().splitlines()
+        self.assertIn("  ✓ no server: a trusted machine fetches the sessions (last time 2 h ago)", lines)
+        self.assertIn("  ✓ Claude Code: 1 of its last 1 session(s) in a known project received the project's page", lines)
+        self.assertTrue(any(l.startswith("  ✗ Codex: 0 of its last 1 session(s)") and "run `codex` once in a terminal" in l for l in lines))
+        self.assertEqual(lines[-1], "1 item(s) to fix.")
 
 class Isolation(Sandbox):
     """The sandbox itself: nothing may reach the real configuration, sessions or wiki of whoever runs the tests."""

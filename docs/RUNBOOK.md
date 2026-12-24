@@ -141,7 +141,10 @@ Useful options:
 | `--sources claude-code,codex,hermes` | Adds Hermes if you use it on this machine |
 | `--device NAME` | Name of the machine in the wiki (default: its hostname) |
 
-The next time it starts, Codex will ask you to approve the new hook: this is expected.
+The next time it starts in a terminal, Codex asks you to approve the new hook: this is expected, and
+until you accept, the hook does not run. On a machine where Codex is only ever started by another
+program (a cockpit, an editor), nothing asks: run `codex` once in a terminal there and accept.
+`memex doctor` tells when the last sessions of an agent did not receive their project's page.
 
 ## Day to day
 
@@ -330,6 +333,7 @@ Before you give up a machine, run `memex sync`. Its segments are already on the 
 | Symptom | Where to look |
 |---|---|
 | Nothing arrives in the wiki | `memex status` on the host: are there segments pending? Then `memex doctor` |
+| A session starts without the project's page | `memex doctor`: for each agent, how many of its last sessions received it. Codex: approve the hook in a terminal (see the installation above). No page at all for this project: the wiki has none yet, or the folder is not a git repository |
 | `memex doctor`: server unreachable | Is the key authorised? `ssh -i ~/.ssh/memex_ed25519 memex@my-server memex-gate ping` |
 | The segments arrive, the pages do not | On the server: `memex server status`, then `journalctl -u memex-run.service -n 50` |
 | A segment is in quarantine | `logs/agent/` for the reason; to try again, move the file from `raw/quarantine/<device>/` back to `raw/inbox/<device>/` |

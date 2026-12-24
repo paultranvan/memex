@@ -77,13 +77,18 @@ def related_block(pages: dict[str, Page], folder: str, count: int, budget: int) 
     return "\n".join([RELATED_HEADER, *lines]) + "\n\n"
 
 
-def project_context(config: Config, cwd: str) -> str:
-    clone = config.wiki_clone
-    mapping = read_json(clone / ".memex" / "projects.json", {}) or {}
-    project = ProjectResolver().resolve(cwd)
+def project_folder(config: Config, cwd: str, resolver: ProjectResolver | None = None) -> str:
+    """The wiki folder of the project `cwd` belongs to, or nothing."""
+    mapping = read_json(config.wiki_clone / ".memex" / "projects.json", {}) or {}
+    project = (resolver or ProjectResolver()).resolve(cwd)
     if not project or not isinstance(mapping, dict):
         return ""
-    folder = mapping.get(project.remote) or mapping.get(project.slug)
+    return str(mapping.get(project.remote) or mapping.get(project.slug) or "")
+
+
+def project_context(config: Config, cwd: str) -> str:
+    clone = config.wiki_clone
+    folder = project_folder(config, cwd)
     if not folder:
         return ""
     name = folder.split("/")[-1]
