@@ -152,6 +152,7 @@ Nothing to do: capture, archiving and the update of the wiki are automatic.
 | Record something right away | `memex note "Decision: … because …"` |
 | Force a synchronisation | `memex sync` |
 | See the state of the machine | `memex status`, `memex doctor` |
+| See how the agents on this machine use the wiki | `memex usage` (`--sessions` for one line per session, `--json`); the output holds no prompt and no command |
 | Exclude a session | write `#memex-off` in it |
 | Exclude a project | create an empty `.memex-ignore` file at its root |
 | Import a ChatGPT or claude.ai export | `memex import chatgpt export.zip --since 2026-01-01 --dry-run` |

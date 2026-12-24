@@ -1280,6 +1280,78 @@ class Hooks(Sandbox):
         self.assertNotIn("Related pages", context)
 
 
+class Usage(Sandbox):
+    """`memex usage`: how the sessions of this machine used the wiki, without a prompt or a command in the output."""
+
+    def write_jsonl(self, path: Path, entries: list[dict]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+
+    def claude_session(self, name: str, prompt: str, commands: list[str], context: str = "") -> None:
+        wiki = self.config.wiki_clone
+        entries: list[dict] = [{"type": "user", "timestamp": "2026-12-20T10:00:00Z", "cwd": "/work/fleet",
+                                "message": {"role": "user", "content": prompt}}]
+        if context:
+            entries.insert(0, {"type": "attachment", "timestamp": "2026-12-20T09:59:59Z",
+                               "attachment": {"type": "hook_success", "content": context}})
+        for n, command in enumerate(commands):
+            entries.append({"type": "assistant", "timestamp": "2026-12-20T10:00:01Z", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": command.format(wiki=wiki)}}]}})
+        self.write_jsonl(self.projects / "-work-fleet" / f"{name}.jsonl", entries)
+
+    def test_usage_counts_the_wiki_reads_and_the_related_pages_opened(self):
+        from memex import usage
+
+        context = (
+            '# Memory of project "Fleet" (from earlier sessions)\n\nText.\n\n---\n'
+            "Related pages, this project's own first, then elsewhere in the wiki (not loaded):\n"
+            "- `Projects/Fleet/Drift.md` — How drift works.\n- `Concepts/forge.md` — The agents' machine.\n\nSource: memex wiki"
+        )
+        self.claude_session("a", "Enrol the new server in the fleet please", [
+            "cat '{wiki}/Projects/Fleet/Drift.md'",
+            "grep -rl sudo {wiki} | head",
+            'cat "{wiki}/Topics/Network/Decisions/2026-11-23 Signed merges.md"',
+            "ls /etc",
+        ], context)
+        self.claude_session("b", "What does the memex wiki say about drift?", ["cat {wiki}/index.md"], context)
+        self.claude_session("c", "[memex:pipeline] archivist run", ["cat {wiki}/index.md"])
+        self.claude_session("d", "You implement one GitHub issue in this repository, alone", ["make test"], context)
+        self.write_jsonl(self.codex / "2026/12/20/rollout-2026-12-20T10-00-00-0000.jsonl", [
+            {"type": "session_meta", "timestamp": "2026-12-20T10:00:00Z", "payload": {"cwd": "/work/nostria"}},
+            {"type": "event_msg", "timestamp": "2026-12-20T10:00:01Z", "payload": {"type": "item_completed", "item": {
+                "type": "UserMessage", "content": [{"type": "text", "text": "Why do bank syncs fail on Mondays?"}]}}},
+            {"type": "response_item", "timestamp": "2026-12-20T10:00:02Z", "payload": {
+                "type": "function_call", "name": "shell", "arguments": json.dumps({"cmd": f"cat {self.config.wiki_clone}/index.md"})}},
+        ])
+
+        data = usage.measure(self.config)
+        rows = {(r["agent"], r["kind"], r["asked_about_wiki"]): r for r in data["sessions"]}
+        self.assertEqual(len(data["sessions"]), 4)                     # the pipeline's own session is left out
+        a = rows[("claude", "interactive", False)]
+        self.assertEqual((a["calls"], a["wiki_calls"], a["searches"], a["context"], a["related"]), (4, 3, 1, True, 2))
+        self.assertEqual(a["related_opened"], ["Projects/Fleet/Drift.md"])
+        self.assertEqual(a["pages"], ["Projects/Fleet/Drift.md", "Topics/Network/Decisions/2026-11-23 Signed merges.md"])
+        self.assertEqual(rows[("codex", "interactive", False)]["prompts"], 1)
+        self.assertEqual(rows[("codex", "interactive", False)]["pages"], ["index.md"])
+        self.assertEqual(rows[("claude", "factory", False)]["wiki_calls"], 0)
+
+        totals = data["totals"]                                        # the session about the wiki is left out
+        self.assertEqual(totals["sessions_about_the_wiki"], 1)
+        self.assertEqual((totals["sessions_with_context"], totals["related_listed"], totals["related_opened"]), (2, 4, 1))
+        self.assertEqual(totals["page_reads"], {"living": 0, "own": 1, "decision": 1, "concept": 0, "index": 1, "other": 0})
+        self.assertEqual(totals["by_kind"]["factory"], {"sessions": 1, "touching_the_wiki": 0})
+
+        text = usage.report(data, rows=True)
+        for secret in ("Enrol the new server", "bank syncs", "grep -rl sudo", "ls /etc"):
+            self.assertNotIn(secret, text)                             # no prompt, no command
+        self.assertIn("related pages       : 4 listed, 1 opened afterwards (25.0 %), in 1 session(s)", text)
+
+    def test_usage_with_no_transcript_reports_zeros(self):
+        from memex import usage
+
+        self.assertIn("sessions            : 0 (0 about memex", usage.report(usage.measure(self.config)))
+
+
 class Isolation(Sandbox):
     """The sandbox itself: nothing may reach the real configuration, sessions or wiki of whoever runs the tests."""
 

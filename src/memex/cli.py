@@ -67,6 +67,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("store", help="the common store, for several trusted machines on the same wiki")
     p.add_argument("action", choices=["new-key", "check", "repair"])
 
+    p = sub.add_parser("usage", help="how the agents on this machine use the wiki (read from their transcripts)")
+    p.add_argument("--sessions", action="store_true", help="one line per session as well (no prompt, no command)")
+    p.add_argument("--json", action="store_true", help="everything as JSON")
+    p.add_argument("--since", default="", metavar="YYYY-MM-DD", help="only the sessions from this day")
+    p.add_argument("--exclude", action="append", default=[], metavar="SESSION", help="leave a session out (repeatable)")
     sub.add_parser("status", help="status of this machine")
     sub.add_parser("doctor", help="check the installation on this machine")
 
@@ -484,6 +489,12 @@ def _main(argv: list[str] | None = None) -> int:
         return outbox.main(config)
     if command == "store":
         return cmd_store(config, args)
+    if command == "usage":
+        from . import usage
+
+        data = usage.measure(config, args.since, tuple(args.exclude))
+        print(json.dumps(data, ensure_ascii=False, indent=1) if args.json else usage.report(data, args.sessions))
+        return 0
     if command == "status":
         return cmd_status(config)
     if command == "doctor":
