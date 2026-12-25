@@ -78,6 +78,7 @@ EN = Locale(
     roles={"archivist": "archivist", "weaver": "weaver", "curator": "curator", "restore": "restore"},
     kinds={
         "merge": "merge", "condense": "condense", "fix": "fix", "delete": "delete", "move": "move", "link": "links",
+        "retire": "decision retired",
     },
     see_also="See also",
     strings={
@@ -169,7 +170,7 @@ FR = Locale(
     roles={"archivist": "archiviste", "weaver": "tisseur", "curator": "vérificateur", "restore": "restauration"},
     kinds={
         "merge": "fusion", "condense": "condensation", "fix": "correction", "delete": "suppression",
-        "move": "rangement", "link": "liens",
+        "move": "rangement", "link": "liens", "retire": "décision retirée",
     },
     see_also="Voir aussi",
     strings={

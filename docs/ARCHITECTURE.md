@@ -247,7 +247,7 @@ AGENTS.md                                     the conventions (yours alone to ed
 | Risk | Additive | Additive | Destructive |
 | Applied | Directly | Directly | **After your approval** |
 | May | Add, complete | Wrap in `[[…]]`, add a "See also" section, write concept pages | Modify, merge, delete |
-| May not | Delete, rename, touch an existing record, write in `Concepts/` | Change a word of the text, touch a record | Touch a decision record |
+| May not | Delete, rename, touch an existing record, write in `Concepts/` | Change a word of the text, touch a record | Change the text of a decision record (a `retire` action changes its status only, D55) |
 
 **The weaver** starts from a check without a model: page titles mentioned without a link, entities
 mentioned in at least two folders without a page of their own, broken links. The model settles the
@@ -728,6 +728,18 @@ more cleverly in the hook (it hides the growth instead of stopping it).
 The prompts change with it: a choice about one screen, one name or one setting is no longer a
 decision record but a line in the page of its theme. On the author's wiki, 185 records in five
 weeks, 179 of them active, many of that kind. These prompt changes have not run with a real model.
+
+**D55 — The curator may propose to retire a decision record; the code writes it, the person decides** (2026-12-25).
+*Why:* a record only left the active ones when the archivist, filing a new decision, noticed the
+one it replaced. On the author's wiki, 179 records of 185 were active after five weeks, and the
+session-start hook lists the active ones (D52). A `retire` action names one record, what it becomes
+(superseded or abandoned) and, when superseded, the record that replaces it. No model touches the
+file: the code checks that the record is active, that what replaces it is an active decision record
+and is not older, then sets `status` and `superseded_by`; the text of a record still never changes.
+The reviewer never applies it (D46): it compares words, and here no word changes.
+*Ruled out:* letting the curator's model edit the header (one more thing to check on a diff, for
+two fields); retiring by age or by similar titles without a model (an old decision is not a dead
+one). The `retire` prompt has not run with a real model.
 
 ## 10. What is verified and what is not
 

@@ -11,6 +11,8 @@ the prompt templates (`prompts/<lang>/`) and from the i18n strings.
 FAKE_AGENT_MODE simulates the misbehaviours the guardrails must stop:
 fail, fail_work, garbage, silent, delete, delete_once, edit_decision, outside,
 aside_on_retry (the archivist, sent back for a living page left too long, files the items in another page),
+retire (the curator proposes to mark the oldest decision record of a folder superseded by the newest), retire_abandon,
+retire_wrong (retirements the code must leave out: an older replacement, a page that is no record, an unknown status),
 rewrite (the weaver, or the curator on a `link` action, changes the text), no_concepts,
 no_findings (the curator reports on no folder's links), half_condensed (the curator needs two passes), review_lost, review_added,
 review_lazy (the reviewer says it did not read), review_garbage, lossy and
@@ -205,6 +207,29 @@ def diagnose() -> None:
             "kind": "condense", "title": f"Condense {candidate.name}", "pages": [candidate.as_posix()],
             "reason": "Repetitive page.", "instruction": "Remove the repetitions.",
         })
+    if MODE.startswith("retire"):
+        folders = {}
+        for record in sorted(Path(".").rglob(f"{loc.decisions}/*.md")):
+            folders.setdefault(record.parent, []).append(record.as_posix())
+        for records in folders.values():
+            if len(records) < 2:
+                continue
+            old, new = records[0], records[-1]
+            retire = {"kind": "retire", "title": f"Retire {Path(old).stem}", "pages": [old], "reason": "A later record decided otherwise."}
+            if MODE == "retire":
+                actions.append({**retire, "status": "superseded", "replaced_by": new})
+            elif MODE == "retire_abandon":
+                actions.append({**retire, "status": "abandoned", "replaced_by": ""})
+            else:
+                living = Path(old).parent.parent / f"{Path(old).parent.parent.name}.md"
+                actions += [
+                    {**retire, "pages": [new], "status": "superseded", "replaced_by": old},      # replaced by an older record
+                    {**retire, "status": "superseded", "replaced_by": living.as_posix()},        # replaced by a page that is no record
+                    {**retire, "status": "superseded", "replaced_by": ""},
+                    {**retire, "pages": [living.as_posix()], "status": "abandoned"},             # not a record
+                    {**retire, "pages": [old, new], "status": "abandoned"},                      # two records at once
+                    {**retire, "status": "deleted"},
+                ]
     questions = [{"title": "Manual or scripted deployment?", "detail": "Two pages contradict each other."}]
     print(json.dumps({"actions": actions, "questions": questions}, ensure_ascii=False))
 

@@ -132,9 +132,10 @@ def _fix_names(repo: WikiRepo, cwd: Path, base: str, verdict: Verdict) -> None:
 
 def validate(
     repo: WikiRepo, cwd: Path, base: str, role: str, today: str, max_page_chars: int = 12000,
-    links_only: bool = False, living_page_chars: int = 0,
+    links_only: bool = False, living_page_chars: int = 0, status_only: bool = False,
 ) -> Verdict:
     """`links_only`: the curator applies a `link` action, which may change links and nothing else.
+    `status_only`: a `retire` action, which changes the status of decision records and nothing else.
 
     `living_page_chars`: the archivist is sent back once when it leaves a living page both over this
     limit and longer than it found it.
@@ -200,7 +201,11 @@ def validate(
                     )
                     continue
         elif role == "curator":
-            if existing_decision:
+            if status_only:
+                if not existing_decision or status != "M":
+                    verdict.errors.append(f"{path}: a `retire` action changes the status of a decision record and nothing else")
+                    continue
+            elif existing_decision:
                 verdict.errors.append(f"{path}: a decision record cannot be changed or deleted")
                 continue
             if links_only:
