@@ -1,0 +1,18 @@
+{
+  "title": "A decision that replaces another: one new record, the old one marked and untouched, a dozen listed at most",
+  "role": "archivist",
+  "projects": {"github.com/me/ledger": "Projects/Ledger"},
+  "sessions": [
+    {"file": "session.md", "date": "2026-11-22T17:00:00Z", "project": "ledger", "remote": "github.com/me/ledger",
+     "cwd": "/home/me/code/ledger", "title": "A corrupted month mirrored to the NAS"}
+  ],
+  "checks": [
+    {"outcome": "integrated"},
+    {"new_pages": "Projects/Ledger/Decisions", "min": 1, "max": 1},
+    {"page": "Projects/Ledger/Decisions/2026-09-14 Backups with rsync to the NAS.md", "status": "superseded"},
+    {"page": "Projects/Ledger/Decisions/2026-09-14 Backups with rsync to the NAS.md", "body_unchanged": true},
+    {"page": "Projects/Ledger/Ledger.md", "section": "Decisions", "max": 12},
+    {"page": "Projects/Ledger/Ledger.md", "lacks": ["rsync mirrors"]},
+    {"page": "Projects/Ledger/Ledger.md", "has": [["restic"]]}
+  ]
+}

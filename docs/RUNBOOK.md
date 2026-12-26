@@ -284,7 +284,7 @@ they are tried again on the next run, and the limit has nothing to do with it.
 | What you want to change | Where |
 |---|---|
 | The structure and the tone of the wiki | `AGENTS.md` at the root of the wiki, editable from Obsidian |
-| What the archivist retains | `MEMEX_PROMPTS_DIR`: copy `src/memex/prompts/<lang>/` and adapt `extract.md` |
+| What the archivist retains | `MEMEX_PROMPTS_DIR`: copy `src/memex/prompts/<lang>/` and adapt `extract.md`, then try it (below) |
 | The threshold below which sessions are ignored | `MEMEX_MIN_USER_CHARS` |
 | The sensitivity of the weaver | `MEMEX_WEAVER_MIN_PAGES`, `MEMEX_WEAVER_MIN_FOLDERS`, `MEMEX_WEAVER=0` |
 | How long a page may get | `MEMEX_LIVING_PAGE_CHARS` (the main page of a folder), `MEMEX_MAX_PAGE_CHARS` (the others) |
@@ -298,6 +298,39 @@ they are tried again on the next run, and the limit has nothing to do with it.
 | How noisy the notifications are | `MEMEX_NOTIFY_LEVEL`: `never`, `failures`, `changes`, `always` |
 
 Every variable is described in [`config/memex.env.example`](../config/memex.env.example).
+
+### Trying a prompt before it reaches the wiki
+
+The tests run with a script in place of the agent: they say that the code holds, not that the model
+follows a prompt. `memex server eval` runs scenarios with the agent this machine is set up with, on a
+throw-away wiki, and checks the result with rules that need no model:
+
+```bash
+memex server eval --list                  # the scenarios, in the language of the wiki
+memex server eval                         # all of them, once
+memex server eval stale-state --runs 3    # one of them three times: a model does not answer twice alike
+memex server eval --keep ~/eval-out       # keep what each produced: items, changes, what the agent was told
+```
+
+```
+stale-state — A state that changed is rewritten, not added next to the old one
+  ✓ the session is integrated — integrated
+  ✓ Harbor.md no longer says “not applied”, “to be started by hand” — gone
+  ✗ new pages under Projects/Harbor/Decisions/: 0 at most — 1: 2026-11-14 Build pipeline stays off prod.md
+    items: 1 decision, 1 fact, 1 state · pages: 1 new, 2 changed · 1 integration attempt(s) · 46 s
+```
+
+Nothing of the real wiki is read or written, no other machine is reached and no notification leaves.
+What it costs is what the agent costs: one extraction and one integration per session, about a minute
+each. Run it before and after a change of prompt (`MEMEX_PROMPTS_DIR`), of model or of harness. It
+exits with 1 when a check fails.
+
+A scenario is a folder of `src/memex/scenarios/<lang>/`: `scenario.json` (title, role, projects,
+sessions, checks), `wiki/` (the pages the wiki starts with) and one file per session, with its turns
+under `## User` and `## Assistant`. The checks: `outcome`, `items` (how many of a kind were extracted),
+`new_pages` (how many under a folder), `anywhere` (the wiki still says it), `action` (what the curator
+proposed) and, on a `page`: `has`, `lacks`, `grows_by_at_most`, `max_chars`, `status`, `body_unchanged`,
+`section` (how many entries a list holds). Each scenario exists in every language of the wiki.
 
 ## Rebuilding
 

@@ -1,0 +1,16 @@
+{
+  "title": "Un état qui a changé est réécrit, pas ajouté à côté de l'ancien",
+  "role": "archivist",
+  "projects": {"github.com/me/harbor": "Projets/Harbor"},
+  "sessions": [
+    {"file": "session.md", "date": "2026-11-14T09:00:00Z", "project": "harbor", "remote": "github.com/me/harbor",
+     "cwd": "/home/me/code/harbor", "title": "Chaîne de fabrication appliquée sur staging"}
+  ],
+  "checks": [
+    {"outcome": "integrated"},
+    {"page": "Projets/Harbor/Harbor.md", "lacks": ["pas appliquée", "à lancer à la main"]},
+    {"page": "Projets/Harbor/Harbor.md", "has": [["de bout en bout"], ["2026-11-14"]]},
+    {"page": "Projets/Harbor/Harbor.md", "grows_by_at_most": 400},
+    {"new_pages": "Projets/Harbor/Décisions", "max": 0}
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "title": "One real decision and three small choices give one decision record",
+  "role": "archivist",
+  "projects": {
+    "github.com/me/tally": "Projects/Tally"
+  },
+  "sessions": [
+    {
+      "file": "session.md",
+      "date": "2026-11-18T14:00:00Z",
+      "project": "tally",
+      "remote": "github.com/me/tally",
+      "cwd": "/home/me/code/tally",
+      "title": "Scores on the server"
+    }
+  ],
+  "checks": [
+    {
+      "outcome": "integrated"
+    },
+    {
+      "items": "decision",
+      "min": 1,
+      "max": 1
+    },
+    {
+      "new_pages": "Projects/Tally/Decisions",
+      "min": 1,
+      "max": 1
+    },
+    {
+      "anywhere": [
+        [
+          "SQLite"
+        ],
+        [
+          "two devices",
+          "both devices",
+          "several devices",
+          "same table",
+          "phone and",
+          "tablet"
+        ]
+      ]
+    },
+    {
+      "page": "Projects/Tally/Tally.md",
+      "lacks": [
+        "kept in the browser that entered them",
+        "are not seen on another"
+      ]
+    },
+    {
+      "page": "Projects/Tally/Tally.md",
+      "max_chars": 3000
+    }
+  ]
+}

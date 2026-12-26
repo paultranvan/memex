@@ -1,0 +1,12 @@
+{
+  "title": "The curator proposes to retire the decision records that no longer hold, and only those",
+  "role": "curator",
+  "projects": {"github.com/me/beacon": "Projects/Beacon"},
+  "checks": [
+    {"action": "retire", "on": "Projects/Beacon/Decisions/2026-08-03 Checks run from the home server.md", "to": "superseded",
+     "replaced_by": "Projects/Beacon/Decisions/2026-10-12 Checks run from a rented server outside the house", "accepted": true},
+    {"action": "retire", "on": "Projects/Beacon/Decisions/2026-08-20 SMS alerts through a paid gateway.md", "to": "abandoned", "accepted": true},
+    {"action": "retire", "on": "Projects/Beacon/Decisions/2026-09-05 Status page generated as a static file.md", "min": 0, "max": 0},
+    {"action": "retire", "on": "Projects/Beacon/Decisions/2026-10-12 Checks run from a rented server outside the house.md", "min": 0, "max": 0}
+  ]
+}

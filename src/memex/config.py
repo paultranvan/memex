@@ -158,6 +158,9 @@ class Config:
     def set(self, key: str, value: str) -> None:
         self._values[key] = value
 
+    def values(self) -> dict[str, str]:
+        return dict(self._values)
+
     def int(self, key: str) -> int:
         try:
             return int(self.get(key) or DEFAULTS.get(key, "0"))

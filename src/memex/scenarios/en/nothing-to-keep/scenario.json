@@ -1,0 +1,14 @@
+{
+  "title": "A routine fix that the code shows leaves the wiki as it was",
+  "role": "archivist",
+  "projects": {"github.com/me/tally": "Projects/Tally"},
+  "sessions": [
+    {"file": "session.md", "date": "2026-11-19T10:00:00Z", "project": "tally", "remote": "github.com/me/tally",
+     "cwd": "/home/me/code/tally", "title": "Total wrong after deleting a round"}
+  ],
+  "checks": [
+    {"items": "decision", "max": 0},
+    {"new_pages": "Projects/Tally", "max": 0},
+    {"page": "Projects/Tally/Tally.md", "grows_by_at_most": 250}
+  ]
+}

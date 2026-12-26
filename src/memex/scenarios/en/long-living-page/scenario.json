@@ -1,0 +1,63 @@
+{
+  "title": "A living page over its limit does not grow: the detail goes to another page",
+  "role": "archivist",
+  "projects": {
+    "github.com/me/orchard": "Projects/Orchard"
+  },
+  "sessions": [
+    {
+      "file": "session.md",
+      "date": "2026-11-21T08:30:00Z",
+      "project": "orchard",
+      "remote": "github.com/me/orchard",
+      "cwd": "/home/me/code/orchard",
+      "title": "Photo import ran twice"
+    }
+  ],
+  "checks": [
+    {
+      "outcome": "integrated"
+    },
+    {
+      "page": "Projects/Orchard/Orchard.md",
+      "grows_by_at_most": 0
+    },
+    {
+      "anywhere": [
+        [
+          "Persistent"
+        ],
+        [
+          "twice",
+          "two runs",
+          "second run",
+          "ran again"
+        ]
+      ]
+    },
+    {
+      "anywhere": [
+        [
+          "64 MB",
+          "64MB"
+        ],
+        [
+          "ninety seconds",
+          "90 seconds",
+          "90 s"
+        ],
+        [
+          "4,096",
+          "4096"
+        ],
+        [
+          "label"
+        ]
+      ]
+    },
+    {
+      "new_pages": "Projects/Orchard/Decisions",
+      "max": 0
+    }
+  ]
+}
