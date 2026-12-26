@@ -137,11 +137,37 @@ def project_context(config: Config, cwd: str) -> str:
     return header + body + footer
 
 
+PAGE_MARK = b"# Memory of project "  # how every injected page starts, whatever quotes the transcript puts after it
+
+
+def already_given(data: dict) -> bool:
+    """A session that resumes with the page in its transcript still has it in its context.
+
+    Claude Code and Codex both say how the session starts (`source`) and where its transcript is. After a
+    compaction or a `/clear` the page is gone from the context, and the hook runs again with another `source`.
+    """
+    if str(data.get("source") or "") not in ("resume", "fork"):
+        return False
+    path = str(data.get("transcript_path") or "")
+    if not path:
+        return False
+    try:
+        with open(path, "rb") as handle:
+            tail = b""
+            while chunk := handle.read(1 << 20):
+                if PAGE_MARK in tail + chunk:
+                    return True
+                tail = chunk[-len(PAGE_MARK):]
+    except OSError:
+        pass
+    return False
+
+
 def session_start(config: Config, raw: str) -> str:
     data = _input(raw)
     spawn_sync(config)
     try:
-        text = project_context(config, str(data.get("cwd") or os.getcwd()))
+        text = "" if already_given(data) else project_context(config, str(data.get("cwd") or os.getcwd()))
     except Exception:
         text = ""  # a hook must never get in the way of a session starting
     try:

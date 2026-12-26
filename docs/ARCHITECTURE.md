@@ -110,6 +110,7 @@ backup from which the server can be rebuilt.
   its limit of 5,000 is printed whole). Under it, the hook
   lists the pages elsewhere in the wiki that are linked with the project, in either direction:
   their path and their one-line summary, not their content. The agent reads the ones it needs.
+  A session that resumes with the page already in its transcript is not given it again (D58).
 - **A read rule** in Claude Code's permissions, for the wiki folder.
 
 The agents on the hosts only read. What they learn comes back through the segments. To record
@@ -761,6 +762,19 @@ notification gets the same content as plain text with its short answers. Every t
 a model or a page is cleaned of control characters before any colour is added, the diff included:
 git's own colours are never used. *Ruled out:* `rich` (D4); writing the review as a page of the
 vault (one more file to keep in step, for what a terminal shows).
+
+**D58 — A session that resumes is not given the page again** (2026-12-26).
+*Why:* the hook also runs when a session resumes, and a cockpit that resumes the session at each
+message had the page printed four times in one conversation, 8,000 characters each. Claude Code and
+Codex both say how the session starts (`source`: startup, resume, clear, compact, fork; read in
+Claude Code's documentation and in the schema inside Codex 0.171.0) and where its transcript is.
+On `resume` or `fork`, if the transcript already holds an injected page, the hook prints nothing
+for the project. After a compaction or `/clear` the context lost it and the page is printed again;
+so is it when the transcript does not hold it (a session started before the hook was approved) or
+when nothing says how the session starts. *Ruled out:* printing nothing on every resume (a session
+that never had the page would never get it); remembering what each session received in a file of
+our own (the transcript already says it). *The price:* a session resumed days later keeps the page
+of the day it started; the file is one read away.
 
 ## 10. What is verified and what is not
 
