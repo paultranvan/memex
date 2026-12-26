@@ -233,6 +233,31 @@ class Reviews:
         return "\n".join(lines)
 
     # ── curator run ───────────────────────────────────────────────────────
+    def diagnose(self, path: Path, wiki: dict, report, changed: str, refused: str, label: str) -> tuple[list, list]:
+        """What the curator proposes for the wiki at `path`: (actions, questions). Nothing is changed."""
+        server, max_actions = self.server, self.config.int("MEMEX_CURATOR_MAX_ACTIONS")
+        prompt = server.prompt(
+            "curate-diagnose", conventions=server.conventions(path),
+            report=json.dumps(
+                {"problems": report.problems[:40], "orphans": report.orphans[:30], "stats": report.stats},
+                ensure_ascii=False, indent=2,
+            ),
+            changed=changed, index=index.compact(wiki), refused=refused, max_actions=str(max_actions),
+        )
+        plan = parse_json_reply(server.agent.run("read", prompt, path, label, role="diagnose").text)
+        actions = []
+        for raw in plan.get("actions") if isinstance(plan.get("actions"), list) else []:
+            kind = str(raw.get("kind")) if isinstance(raw, dict) else ""
+            action = self._action(raw, kind) if kind in DIAGNOSIS_KINDS else None
+            if action:
+                actions.append(action)
+        questions = [
+            {"title": str(q.get("title", ""))[:200], "detail": str(q.get("detail", ""))[:800]}
+            for q in (plan.get("questions") if isinstance(plan.get("questions"), list) else [])
+            if isinstance(q, dict) and q.get("title")
+        ][:5]
+        return actions[:max_actions], questions
+
     def run(self, force: bool = False) -> int:
         try:
             with file_lock(self.server.lock_path, wait=True):
@@ -304,36 +329,15 @@ class Reviews:
             repo.git("reset", "--quiet", "--hard", "HEAD", cwd=path)
             repo.git("clean", "-fdq", cwd=path)
 
-        plan = {}
+        actions, questions = [], []
         if diagnose:
-            prompt = server.prompt(
-                "curate-diagnose", conventions=server.conventions(path),
-                report=json.dumps(
-                    {"problems": report.problems[:40], "orphans": report.orphans[:30], "stats": report.stats},
-                    ensure_ascii=False, indent=2,
-                ),
-                changed=changed, index=index.compact(wiki), refused=refused, max_actions=str(max_actions),
-            )
             try:
-                reply = server.agent.run("read", prompt, path, f"curate-diag-{review_id}", role="diagnose")
-                plan = parse_json_reply(reply.text)
+                actions, questions = self.diagnose(path, wiki, report, changed, refused, f"curate-diag-{review_id}")
             except AgentError as exc:
                 repo.drop_worktree(name)
                 eprint(f"memex: the curator's diagnosis failed ({exc})")
                 return 1
             clean()
-        actions = []
-        for raw in plan.get("actions") if isinstance(plan.get("actions"), list) else []:
-            kind = str(raw.get("kind")) if isinstance(raw, dict) else ""
-            action = self._action(raw, kind) if kind in DIAGNOSIS_KINDS else None
-            if action:
-                actions.append(action)
-        actions = actions[:max_actions]
-        questions = [
-            {"title": str(q.get("title", ""))[:200], "detail": str(q.get("detail", ""))[:800]}
-            for q in (plan.get("questions") if isinstance(plan.get("questions"), list) else [])
-            if isinstance(q, dict) and q.get("title")
-        ][:5]
         # ── the link check: one folder per call, so that its pages get read ──
         busy = frozenset(folder_of(p) for action in actions for p in action["pages"])
         selected, left_out = self.link_folders(wiki, due, checked, waiting, busy)

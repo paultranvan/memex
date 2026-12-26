@@ -1,0 +1,14 @@
+{
+  "title": "Une correction de routine que le code montre laisse le wiki comme il était",
+  "role": "archivist",
+  "projects": {"github.com/me/tally": "Projets/Tally"},
+  "sessions": [
+    {"file": "session.md", "date": "2026-11-19T10:00:00Z", "project": "tally", "remote": "github.com/me/tally",
+     "cwd": "/home/me/code/tally", "title": "Total faux après la suppression d'une manche"}
+  ],
+  "checks": [
+    {"items": "decision", "max": 0},
+    {"new_pages": "Projets/Tally", "max": 0},
+    {"page": "Projets/Tally/Tally.md", "grows_by_at_most": 250}
+  ]
+}

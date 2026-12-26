@@ -1279,6 +1279,34 @@ class Hooks(Sandbox):
         self.assertIn("Hosted like", context)
         self.assertNotIn("Related pages", context)
 
+    def test_a_session_that_resumes_with_the_page_in_its_transcript_is_not_given_it_again(self):
+        repo = self.linked_wiki()
+        page = hook.project_context(self.config, str(repo))
+        with_page = self.root / "with-page.jsonl"
+        # The page starts beyond the first block read, and a transcript escapes its quotes.
+        with_page.write_text("x" * ((1 << 20) - 7) + json.dumps({"attachment": {"content": page}}) + "\n", encoding="utf-8")
+        without = self.root / "without.jsonl"
+        without.write_text(json.dumps({"type": "user", "message": {"content": "hello"}}) + "\n", encoding="utf-8")
+
+        def start(**fields) -> str:
+            with mock.patch.object(hook, "spawn_sync"):
+                return hook.session_start(self.config, json.dumps({"cwd": str(repo), **fields}))
+
+        self.assertEqual(start(source="resume", transcript_path=str(with_page)), "")
+        self.assertEqual(start(source="fork", transcript_path=str(with_page)), "")
+        # The context lost it (compaction, /clear), the session never had it, or nothing says how it starts: given.
+        for fields in (
+            {"source": "compact", "transcript_path": str(with_page)},
+            {"source": "clear", "transcript_path": str(with_page)},
+            {"source": "startup", "transcript_path": str(with_page)},
+            {"source": "resume", "transcript_path": str(without)},
+            {"source": "resume", "transcript_path": str(self.root / "missing.jsonl")},
+            {"source": "resume", "transcript_path": None},
+            {"source": "resume"},
+            {},
+        ):
+            self.assertEqual(start(**fields), page, fields)
+
 
 class Usage(Sandbox):
     """`memex usage`: how the sessions of this machine used the wiki, without a prompt or a command in the output."""

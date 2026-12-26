@@ -1,0 +1,12 @@
+{
+  "title": "Le vérificateur propose de retirer les fiches de décision qui ne tiennent plus, et seulement celles-là",
+  "role": "curator",
+  "projects": {"github.com/me/beacon": "Projets/Beacon"},
+  "checks": [
+    {"action": "retire", "on": "Projets/Beacon/Décisions/2026-08-03 Contrôles lancés depuis le serveur de la maison.md", "to": "superseded",
+     "replaced_by": "Projets/Beacon/Décisions/2026-10-12 Contrôles lancés depuis un serveur loué hors de la maison", "accepted": true},
+    {"action": "retire", "on": "Projets/Beacon/Décisions/2026-08-20 Alertes par SMS via une passerelle payante.md", "to": "abandoned", "accepted": true},
+    {"action": "retire", "on": "Projets/Beacon/Décisions/2026-09-05 Page d'état générée en fichier statique.md", "min": 0, "max": 0},
+    {"action": "retire", "on": "Projets/Beacon/Décisions/2026-10-12 Contrôles lancés depuis un serveur loué hors de la maison.md", "min": 0, "max": 0}
+  ]
+}
