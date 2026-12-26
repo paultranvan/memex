@@ -226,20 +226,33 @@ Held changes: `memex server review list`, `show --id held-…`, then `approve` o
 With `MEMEX_REVIEWER=1`, the reviewer has already applied what is harmless; only the rest is listed.
 `memex server review examine` shows its verdicts without applying anything.
 
-Every week, if it has something to propose, you receive a numbered list:
+Every week, if it has something to propose, you receive a numbered list, sorted by what it asks of
+you. The figures come from the change itself, not from what the curator says:
 
 ```
+Review 20261220-0500 — pending · expires in 9 day(s)
+2 to decide, 1 settled
+
+For you to decide · 2:
+
 1. [merge] Merge Brokers.md into Savings plan.md
+   Topics/Savings/Savings plan: 3,840 → 4,610 characters (limit 5,000)
+   Pages deleted: Topics/Savings/Brokers.md
+   Lines: +21 −38
    Why: both compare the same brokers.
-2. [condense] Condense Solitaire.md
-3. [link] Link Atlas to the page on the hosting it shares with Solitaire
+
 ? To decide: is the deployment of Atlas manual or scripted?
+
+Settled · 1:
+
+2. [link] Link Atlas to the page on the hosting it shares with Solitaire ✓
 ```
 
 Reply to Hermes "ok", "ok except 2", "only 1" or "no". Or on the command line:
 
 ```bash
-memex server review show
+memex server review show             # in colour, with the commands to answer
+memex server review show --diff 1    # what action 1 changes, word by word
 memex server review approve --except 2
 memex server review reject
 ```

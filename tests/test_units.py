@@ -1118,7 +1118,7 @@ class CommandLine(Sandbox):
         self.assertEqual(self.memex("server", "weave", "--force")[:2], (0, "Nothing to link.\n"))
         code, out, _err = self.memex("server", "curate", "--force")
         self.assertEqual(code, 0)
-        self.assertIn("? To decide: Manual or scripted deployment?", out)
+        self.assertIn("Manual or scripted deployment?", out)
         for former in ("tisseur", "verif"):
             code, _out, err = self.memex("server", former)
             self.assertEqual(code, 2)
@@ -1459,3 +1459,75 @@ class Misc(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewView(unittest.TestCase):
+    """How a review reads: sorted by what it asks of you, and nothing in it steers a terminal."""
+
+    EVIL = "Title\033]0;pwned\007 with \033[2Jescapes"
+
+    def review(self, **extra):
+        return {
+            "id": "20261220-0500", "status": "pending", "questions": [], "links": [], "warnings": [],
+            "actions": [
+                {"n": 1, "kind": "condense", "title": "Condense Fleet", "status": "pending", "reason": "Over its limit.",
+                 "verdict": {"decision": "apply", "why": "nothing lost"}},
+                {"n": 2, "kind": "merge", "title": self.EVIL, "status": "pending", "reason": "Same subject. " * 30,
+                 "deleted": ["Topics/B/B.md"], "verdict": {"decision": "ask", "why": "merges are yours"}},
+                {"n": 3, "kind": "link", "title": "Link forge", "status": "applied", "by": "reviewer", "reason": "Named."},
+                {"n": 4, "kind": "fix", "title": "Never written", "status": "failed"},
+            ],
+            **extra,
+        }
+
+    def test_what_waits_for_you_comes_first(self):
+        from memex.reviewview import render
+
+        text = render(self.review(), terminal=True, width=80)
+        decide, would, settled = (text.index(h) for h in ("For you to decide · 1", "The reviewer would apply · 1", "Settled · 1"))
+        self.assertLess(decide, text.index("[merge]"))
+        self.assertLess(text.index("[merge]"), would)
+        self.assertLess(would, text.index("[condense]"))
+        self.assertLess(settled, text.index("[link] Link forge ✓"))
+        self.assertNotIn("Never written", text)
+        self.assertIn("apply 2, 1", text)
+        self.assertNotIn("--id", text)
+
+    def test_the_terminal_wraps_and_the_notification_does_not(self):
+        from memex.reviewview import render, visible_len
+
+        terminal = render(self.review(), color=True, terminal=True, width=72)
+        self.assertLessEqual(max(visible_len(line) for line in terminal.splitlines()), 72)
+        plain = render(self.review())
+        self.assertIn("   Why: " + ("Same subject. " * 30).strip() + "\n", plain)
+        self.assertIn("   Reviewer: leaves it to you — merges are yours", plain)
+
+    def test_no_escape_of_the_source_reaches_the_terminal(self):
+        import re
+        from memex.reviewview import render, render_diff
+
+        review = self.review(
+            links=[{"folder": "Topics/\033[31mX", "finding": "bad\033[0m"}], warnings=["warn\x9b2J"],
+            questions=[{"title": "Q\033c", "detail": "d\x07"}],
+        )
+        for color in (False, True):
+            text = render(review, color=color, terminal=True, width=80) + render(review)
+            # only memex's own colour codes: ESC [ digits m, never a title change, a clear or a reset
+            self.assertEqual(re.sub(r"\033\[[0-9;]*m", "", text).count("\033"), 0)
+            self.assertNotIn("\007", text)
+            self.assertNotIn("\x9b", text)
+            self.assertNotIn("\033]", text)
+        diff = render_diff("+++ b/P.md\n@@ -1 +1 @@\n old \n-gone\033]0;x\007\n+new\033[2J\n~\n", color=True)
+        self.assertEqual(re.sub(r"\033\[[0-9;]*m", "", diff).count("\033"), 0)
+        self.assertEqual(render_diff("+++ b/P.md\n@@ -1 +1 @@\n old \n-gone\n+new\n~\n", color=False),
+                         "━━ P.md\n@@ -1 +1 @@\nold [-gone-]{+new+}")
+
+    def test_a_held_session_is_answered_by_its_name(self):
+        from memex.reviewview import headline, render
+
+        held = {"id": "held-1", "kind": "held", "status": "pending", "actions": [
+            {"n": 1, "kind": "session", "title": "session of forge: shop", "status": "pending", "reason": "untrusted"}]}
+        text = render(held, terminal=True, width=80)
+        self.assertIn("memex server review approve --id held-1", text)
+        self.assertIn("held session", text)
+        self.assertEqual(headline(held), "session of forge: shop")
