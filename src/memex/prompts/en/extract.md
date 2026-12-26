@@ -18,6 +18,8 @@ One item per piece of information, of one of these kinds:
 - Invent nothing. Every item must be explicitly supported by the segment.
 - A suggestion from the agent that the person neither accepted nor acted on is not a decision. If it has value, it is at most a `synthesis`.
 - A `decision` is a choice that someone could want to reopen in a few months, and that constrains later work beyond the feature it was made for. How one screen looks, what a command or a field is called, the value of a setting: these are not decisions. Leave them out when the code shows them; when the reason cannot be read in the code, keep it as a `fact`.
+- Three things look like a decision and are not one. How a problem was fixed belongs to its `problem` item, with the cause, even when there were two ways to fix it. Putting something off (“not now”, “let us watch it for a week first”) is a `state`: what remains to be done, an open question. Keeping what was already there, after considering a change, is at most a `dead_end`: the change that was not made, and why.
+- Most sessions hold no decision, and one is already a lot. Before you give a session two or more, check each against the rules above.
 - If the person explicitly asks for something to be noted or remembered ("note this decision", "remember that…", or a segment whose source is `note`), create the item and set `"explicit": true`.
 - Write in English, and make every item self-contained: someone who did not see the session must be able to understand it. No "in this session", no "the user".
 - What can be read directly in the project's code (function names, the details of a routine fix) is not worth keeping. The reasoning behind it is.
