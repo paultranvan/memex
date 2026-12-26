@@ -247,7 +247,7 @@ AGENTS.md                                     the conventions (yours alone to ed
 | Risk | Additive | Additive | Destructive |
 | Applied | Directly | Directly | **After your approval** |
 | May | Add, complete | Wrap in `[[…]]`, add a "See also" section, write concept pages | Modify, merge, delete |
-| May not | Delete, rename, touch an existing record, write in `Concepts/` | Change a word of the text, touch a record | Touch a decision record |
+| May not | Delete, rename, touch an existing record, write in `Concepts/` | Change a word of the text, touch a record | Change the text of a decision record (a `retire` action changes its status only, D55) |
 
 **The weaver** starts from a check without a model: page titles mentioned without a link, entities
 mentioned in at least two folders without a page of their own, broken links. The model settles the
@@ -361,7 +361,8 @@ A machine exposed to the internet may feed the wiki without being able to reach 
    clear answer, a failure: the change waits for you, like a review (`memex server review show`), and
    nothing of it appears, not even in the journal.
 4. The pages it touched carry `untrusted:` in their header. The mark stays, and follows the text when
-   the curator moves it. A session that starts on such a page is told so.
+   the curator moves it. A session that starts on such a page is told so, and in the list of related
+   pages under it each such page carries `*` after its path, explained once in the line above the list.
 5. In return the machine receives a plain copy of the pages for its own agents: neither the history,
    nor the ledger, nor the journal, nor the reviews. It can therefore read the whole wiki.
 
@@ -701,6 +702,53 @@ author's wiki: it raised unrelated pages as often as useful ones.
 a command, how the sessions used the wiki: the related pages opened, the pages read by kind, the
 share of tool calls on the wiki. Sessions about memex or the wiki itself are left out of the totals.
 
+**D53 — `memex doctor` checks that the hook ran, not that it is written** (2026-12-25).
+*Why:* Codex runs a hook only once the person approved it, and asks in a terminal only. On a machine
+where a cockpit starts Codex, the hook was in `hooks.json`, `memex status` said so, and none of 27
+sessions had received its project's page. The doctor now reads the latest transcripts of each agent:
+of its last five sessions started in a project that has a page, how many received it; none is a
+fault, with what to do. *Ruled out:* reading Codex's own record of approved hooks (its format is
+not ours to rely on); approving the hook for the person, or passing Codex its flag that skips the
+approval: that question is asked to the person on purpose.
+The same command no longer calls a machine without a server a fault when a trusted machine comes and
+fetches its sessions (D50): it says when that last happened, and complains after three days.
+
+**D54 — The archivist is sent back once when it leaves a living page longer and over its limit** (2026-12-25).
+*Amends D43.* The limit of a living page (5,000 characters) was only a sentence in the archivist's
+prompt and a line in the curator's weekly report. Five weeks after D43, the living pages of the three most
+active projects held 13,000 to 17,000 characters, written by the archivist with that sentence in
+front of it, and the session-start hook, which stops at 8,000, cut them in the middle of their list
+of decisions. A living page that is over its limit and longer than the archivist found it now sends
+the work back once, with the figures and what to do: the new material in a supplementary page, a
+dozen decisions at most in the list, the lines touched tightened. A second attempt is taken as it
+is: a session is never lost over the length of a page, and bringing a long page back under its limit
+stays the curator's work, which the person or the reviewer checks.
+*Ruled out:* failing the session (it would end in quarantine for a matter of form); letting the
+archivist condense a whole page unattended (nothing would check what it dropped); cutting the page
+more cleverly in the hook (it hides the growth instead of stopping it).
+The prompts change with it: a choice about one screen, one name or one setting is no longer a
+decision record but a line in the page of its theme. On the author's wiki, 185 records in five
+weeks, 179 of them active, many of that kind. These prompt changes have not run with a real model.
+
+**D55 — The curator may propose to retire a decision record; the code writes it, the person decides** (2026-12-25).
+*Why:* a record only left the active ones when the archivist, filing a new decision, noticed the
+one it replaced. On the author's wiki, 179 records of 185 were active after five weeks, and the
+session-start hook lists the active ones (D52). A `retire` action names one record, what it becomes
+(superseded or abandoned) and, when superseded, the record that replaces it. No model touches the
+file: the code checks that the record is active, that what replaces it is an active decision record
+and is not older, then sets `status` and `superseded_by`; the text of a record still never changes.
+The reviewer never applies it (D46): it compares words, and here no word changes.
+*Ruled out:* letting the curator's model edit the header (one more thing to check on a diff, for
+two fields); retiring by age or by similar titles without a model (an old decision is not a dead
+one). The `retire` prompt has not run with a real model.
+
+**D56 — In the list of related pages, the mark of an untrusted machine is one character** (2026-12-26).
+*Why:* on a machine that is itself not trusted, most pages of its projects carry the mark: six lines
+of eight repeated the same forty characters before the summary. Each marked line now carries `*`
+after its path, and the line above the list says once what it means, only when a page of the list
+is marked. The warning at the top of a marked living page and the header of each page are unchanged
+(D50). *Ruled out:* dropping the mark from the list (the agent would open a page without knowing).
+
 ## 10. What is verified and what is not
 
 **2026-11-25** (several machines, reviewer, untrusted sessions):
@@ -759,7 +807,9 @@ share of tool calls on the wiki. Sessions about memex or the wiki itself are lef
 - The full pipeline with Codex as the writer (only its individual calls were).
 - The English versions of the prompts changed or added on 2026-11-18 (`integrate`, `curate-diagnose`,
   `curate-apply`, `curate-links`) with a real model: they have only run against the fake agent.
-- The injection of the `SessionStart` hook in Codex (a bug report exists for one version).
+- The injection of the `SessionStart` hook in Codex, beyond what the transcripts show: on the author's
+  computer Codex sessions carry the page; on a machine where Codex is only started by a cockpit the
+  hook had never been approved and none of 27 sessions received it (D53).
 - The path without systemd (cron), macOS, and the real formats of the ChatGPT and claude.ai
   exports.
 

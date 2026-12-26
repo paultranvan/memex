@@ -173,6 +173,8 @@ class Reviewer:
                 return Verdict(ASK, problem)
             if not level:
                 return Verdict(APPLY, "only links changed, checked word by word")
+        if kind == "retire":
+            return Verdict(ASK, "whether a decision still holds is always yours to say")
         if kind in self.asks():
             return Verdict(ASK, f"`{kind}` actions are always yours to decide")
         if not commit:

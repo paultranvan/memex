@@ -31,6 +31,7 @@ Read the changed pages and their neighbours, then look for:
 - `fix`: a page that contradicts a more recent one, a living page that no longer reflects the active decisions, an incomplete header.
 - `delete`: a page with no content of its own, entirely covered elsewhere.
 - `move`: a page in the wrong folder.
+- `retire`: a decision record still marked active although it no longer holds. Either a later record decided otherwise (`status`: `superseded`, and `replaced_by`: the path of that record), or the choice was dropped and nothing took its place (`status`: `abandoned`). One record per action, in `pages`. Look in the folders whose pages changed: read the titles of their decision records, then the records themselves when a recent one answers the same question as an older one. A record that is merely old, or that a later one completes without contradicting, stays active.
 
 If a contradiction cannot be settled from the wiki itself, do not propose an action: ask the question.
 
@@ -38,7 +39,7 @@ If a contradiction cannot be settled from the wiki itself, do not propose an act
 
 - At most {{max_actions}} actions, the most useful first. No action at all is an acceptable answer.
 - An action never loses information: condensing removes repetition and moves detail to a supplementary page; it drops no fact.
-- No action touches a decision record (`Decisions/` folders), or `Journal/`, `index.md`, `log.md`, `AGENTS.md`.
+- No action changes the text of a decision record (`Decisions/` folders): `retire` changes its status, which the program writes itself, and nothing else. No action touches `Journal/`, `index.md`, `log.md`, `AGENTS.md`.
 - Links between pages are checked in a separate step: propose no action about them.
 - Each action must be applicable on its own, without depending on another.
 
@@ -53,6 +54,14 @@ If a contradiction cannot be settled from the wiki itself, do not propose an act
       "pages": ["Path/To/The page.md"],
       "reason": "Why, in one or two sentences that can be understood without opening the pages",
       "instruction": "Exactly what to do: what to keep, what to move and where, what to remove"
+    },
+    {
+      "kind": "retire",
+      "title": "What the action does, in one line",
+      "pages": ["Path/To/Decisions/The record that no longer holds.md"],
+      "reason": "What changed since, in one or two sentences",
+      "status": "superseded | abandoned",
+      "replaced_by": "Path/To/Decisions/The record that replaces it.md (an empty string when abandoned)"
     }
   ],
   "questions": [

@@ -168,6 +168,42 @@ def sessions(config: Config) -> list[Session]:
     return sorted((s for s in found if s.calls or s.prompts), key=lambda s: (s.date, s.path.as_posix()))
 
 
+def start_page_reach(config: Config, agent: str, last: int = 5, scan: int = 40) -> tuple[int, int]:
+    """Of the last sessions `agent` started in a project that has a page: how many, and how many received it.
+
+    A hook can be wired in and never run (Codex runs one only once it was approved). Only the latest
+    transcripts are read. Sub-agent sessions and the pipeline's own are left out: no hook starts them.
+    """
+    from .hook import project_folder
+    from .project import ProjectResolver
+
+    if agent == "claude":
+        root, glob, read = config.path_value("MEMEX_CLAUDE_PROJECTS_DIR"), "*.jsonl", read_claude
+    else:
+        root, glob, read = config.path_value("MEMEX_CODEX_SESSIONS_DIR"), "rollout-*.jsonl", read_codex
+    if not root.is_dir():
+        return 0, 0
+
+    def mtime(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    resolver, seen, got = ProjectResolver(), 0, 0
+    for path in sorted(root.rglob(glob), key=mtime, reverse=True)[:scan]:
+        session = read(path)
+        if session.subagent or session.pipeline or not session.prompts:
+            continue
+        page = project_folder(config, session.cwd, resolver)
+        if not page or not (config.wiki_clone / page / f"{page.split('/')[-1]}.md").is_file():
+            continue
+        seen, got = seen + 1, got + session.context
+        if seen == last:
+            break
+    return seen, got
+
+
 def wiki_pattern(config: Config) -> re.Pattern:
     """Any way a command may name the wiki: its clone, absolute or with `~`, and the Obsidian vault."""
     places = {str(config.wiki_clone), tilde(config.wiki_clone), "memex/wiki"}

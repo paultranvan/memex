@@ -457,8 +457,11 @@ class Server:
             result = read_json(path / RESULT_FILE, {}) or {}
             (path / RESULT_FILE).unlink(missing_ok=True)
             today = seg.started.astimezone(self.tz).strftime("%Y-%m-%d")
-            verdict = validate(self.repo, path, base, "archivist", today, self.config.int("MEMEX_MAX_PAGE_CHARS"))
-            if verdict.ok:
+            verdict = validate(self.repo, path, base, "archivist", today, max_chars, living_page_chars=living_chars)
+            # A living page left longer and over its limit: one more attempt, then it is taken as it is
+            # (the curator will condense it), since a session must not be lost over the length of a page.
+            if verdict.ok and not (verdict.retry and attempt == 1):
+                verdict.warnings += verdict.retry
                 break
             feedback = verdict.feedback()
             self.repo.drop_worktree(name)

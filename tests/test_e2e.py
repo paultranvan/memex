@@ -8,7 +8,8 @@ import unittest.mock
 
 from helpers import Sandbox, git
 
-from memex import hook, serverops
+from memex import frontmatter, hook, index, serverops
+from memex.pages import load_wiki
 from memex.pipeline import Server
 from memex.review import Reviews, restore
 from memex.ship import pull, resend_all, ship, sync
@@ -243,6 +244,31 @@ class EndToEnd(Sandbox):
         integrations = [c for c in self.agent_calls() if c["role"] == "integrate"]
         self.assertEqual(len(integrations), 3)   # 1 for solitaire, 2 for the second one (rejection, then retry)
         self.assertEqual([c["retry"] for c in integrations], [False, False, True])   # the retry carries the feedback
+
+    def test_a_living_page_left_too_long_is_sent_back_once_then_taken_as_it_is(self):
+        self.set(MEMEX_LIVING_PAGE_CHARS="60")
+        self.solitaire_session()
+        self.host_sync()
+        self.assertEqual(self.server_run(), 0)
+        integrations = [c for c in self.agent_calls() if c["role"] == "integrate"]
+        self.assertEqual([c["retry"] for c in integrations], [False, True])
+        self.assertIn("Server-side scores", self.wiki("Projects/Solitaire/Solitaire.md"))   # the session is not lost
+
+    def test_an_archivist_sent_back_for_a_long_living_page_files_the_detail_elsewhere(self):
+        self.set(MEMEX_LIVING_PAGE_CHARS="60")
+        os.environ["FAKE_AGENT_MODE"] = "aside_on_retry"
+        self.solitaire_session()
+        self.host_sync()
+        self.assertEqual(self.server_run(), 0)
+        self.assertEqual([c["retry"] for c in self.agent_calls() if c["role"] == "integrate"], [False, True])
+        self.assertNotIn("WebSocket", self.wiki("Projects/Solitaire/Solitaire.md"))
+        self.assertIn("WebSocket", self.wiki("Projects/Solitaire/Notes.md"))
+        # under its limit, a living page may grow: no second call
+        self.set(MEMEX_LIVING_PAGE_CHARS="5000")
+        self.atlas_session()
+        self.host_sync()
+        self.assertEqual(self.server_run(), 0)
+        self.assertEqual([c["retry"] for c in self.agent_calls() if c["role"] == "integrate"], [False, True, False])
 
     def test_persistent_failure_ends_in_quarantine_without_touching_the_wiki(self):
         self.solitaire_session()
@@ -538,6 +564,68 @@ class EndToEnd(Sandbox):
         self.assertIn("restored", restore(Server(self.config), "Topics/Duplicate/Duplicate.md"))
         self.assertTrue((self.vault / "Topics/Duplicate/Duplicate.md").exists())
         self.assertIn("] restore | Topics/Duplicate/Duplicate.md\n- restored from `", self.wiki("log.md"))
+
+    def two_decisions_on_the_scores(self) -> tuple[str, str]:
+        self.solitaire_session()
+        self.claude_session(self._solitaire, [
+            ("user", "The server for the scores costs too much to run, let us decide where they live now."),
+            ("assistant", "DECISION: Local scores | Scores are stored on the device. | No server to run."),
+        ], start="2026-11-14T09:00:00Z")
+        self.host_sync()
+        self.server_run()
+        folder = "Projects/Solitaire/Decisions"
+        return f"{folder}/2026-11-12 Server-side scores.md", f"{folder}/2026-11-14 Local scores.md"
+
+    def test_a_decision_record_is_retired_by_the_code_and_only_with_your_approval(self):
+        old, new = self.two_decisions_on_the_scores()
+        before = self.wiki(old)
+        self.set(MEMEX_REVIEWER="1")
+        os.environ["FAKE_AGENT_MODE"] = "retire"
+        reviews = Reviews(Server(self.config))
+        self.assertEqual(reviews.run(), 0)
+        review = reviews.pending()
+        [action] = review["actions"]
+        self.assertEqual((action["kind"], action["status"], action["modified"]), ("retire", "pending", [old]))
+        self.assertEqual(action["verdict"]["decision"], "ask")           # never the reviewer's to apply
+        self.assertNotIn("apply", [c["role"] for c in self.agent_calls()])   # and no model wrote the header
+        self.assertIn(f"   Decision record: {old} becomes superseded, replaced by {new}", reviews.format(review))
+        self.assertEqual(self.wiki(old), before)
+        listed = [p.path for p in index.session_pages(load_wiki(self.server_home / "wiki"), "Projects/Solitaire")]
+        self.assertEqual(listed, [new, old])
+
+        self.assertIn("1 action(s) applied", reviews.decide())
+        meta, body = frontmatter.parse(self.wiki(old))
+        self.assertEqual((meta["status"], meta["superseded_by"]), ("superseded", f"[[{new[:-3]}]]"))
+        self.assertEqual(body, frontmatter.parse(before)[1])               # not a word of the record changed
+        listed = [p.path for p in index.session_pages(load_wiki(self.server_home / "wiki"), "Projects/Solitaire")]
+        self.assertEqual(listed, [new])                                    # a session is no longer pointed to it
+        self.assertIn("- decision retired: Retire 2026-11-12 Server-side scores\n", self.wiki("log.md"))
+
+    def test_a_decision_record_can_be_marked_abandoned(self):
+        old, _new = self.two_decisions_on_the_scores()
+        os.environ["FAKE_AGENT_MODE"] = "retire_abandon"
+        reviews = Reviews(Server(self.config))
+        self.assertEqual(reviews.run(), 0)
+        self.assertIn("1 action(s) applied", reviews.decide())
+        meta = frontmatter.parse(self.wiki(old))[0]
+        self.assertEqual(meta["status"], "abandoned")
+        self.assertNotIn("superseded_by", meta)
+
+    def test_a_retirement_the_code_cannot_check_is_left_out(self):
+        old, new = self.two_decisions_on_the_scores()
+        before = self.wiki(old), self.wiki(new)
+        os.environ["FAKE_AGENT_MODE"] = "retire_wrong"
+        reviews = Reviews(Server(self.config))
+        self.assertEqual(reviews.run(), 0)
+        self.assertIsNone(reviews.pending())
+        [review] = reviews.all()
+        self.assertEqual(
+            [(a["status"], a["summary"]) for a in review["actions"]], [
+                ("failed", "the record said to replace it is older"),
+                ("failed", "what replaces it is not a decision record of the wiki"),
+                ("failed", "what replaces it is not a decision record of the wiki"),
+            ])
+        self.assertEqual((self.wiki(old), self.wiki(new)), before)
 
     def test_review_reject_changes_nothing(self):
         self.seed_for_review()

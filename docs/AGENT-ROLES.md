@@ -40,8 +40,8 @@ flowchart TB
 | Job | Keeps what a session decided or learned, and files it in the right pages | Links pages that mention each other, writes the pages of cross-cutting concepts | Merges duplicates, condenses long pages, fixes stale content, checks the links |
 | Runs | On every session that arrives | After the archivist, when there are leads to follow | Every week (Sunday 05:00 by default) |
 | Agent calls | `extract` (no tools, returns JSON), then `integrate` (reads and writes) | `weave` (reads and writes) | `diagnose` (read-only), `links` (read-only, one call per folder), `apply` (reads and writes, one call per action) |
-| May | Add pages, complete existing ones, add a decision record | Wrap words in `[[…]]`, add a "See also" section, create pages in `Concepts/`, fix a broken link | Modify, merge, move, delete pages. A `link` action may change links only |
-| May not | Delete or rename a page, rewrite an existing decision record (it may only mark it superseded), write in `Concepts/` | Change a word of the text, delete a page, remove or redirect a working link, touch a decision record | Touch a decision record |
+| May | Add pages, complete existing ones, add a decision record | Wrap words in `[[…]]`, add a "See also" section, create pages in `Concepts/`, fix a broken link | Modify, merge, move, delete pages. A `link` action may change links only. A `retire` action names a decision record that no longer holds: the code, not the model, then sets its status |
+| May not | Delete or rename a page, rewrite an existing decision record (it may only mark it superseded), write in `Concepts/` | Change a word of the text, delete a page, remove or redirect a working link, touch a decision record | Change the text of a decision record |
 | Applied | Directly | Directly | Only after you approve, action by action |
 | Prompts | `extract.md`, `integrate.md` | `weave.md` | `curate-diagnose.md`, `curate-links.md`, `curate-apply.md` |
 
@@ -58,6 +58,7 @@ commit:
 | `link` | Applied: the guardrails already check that not a single other word changed |
 | `condense`, `move`, `fix` | First without a model: dates, numbers, addresses, code, paths and proper names that were in the pages and are nowhere in the wiki any more, or that are in the pages and were nowhere before. None: the model answers the two questions, what was lost and what is new. Two empty lists: applied. Anything else: yours |
 | `merge`, `delete` | Yours (`MEMEX_REVIEWER_ASK`) |
+| `retire` | Yours, whatever the settings: whether a decision still holds is not a matter of lost or added words |
 | Questions | Yours: facts that only you know |
 
 The reviewer never sees why the curator wanted the change, since a reason invites agreement. It reads
@@ -80,7 +81,8 @@ the other machines).
 - **Guardrails on the diff.** The code compares what the agent changed with what its role allows
   (the "May" and "May not" rows above). A change out of scope is reverted or fails the call. The
   archivist and the weaver then get one more attempt, with the list of faults; a curator action
-  that fails is left out of the review.
+  that fails is left out of the review. The archivist is also sent back, once, when it leaves a
+  living page over its limit and longer than it found it; what it hands in then is taken as it is.
 - **Reserved files.** `index.md`, `log.md` and `Journal/` are written by the code, and `AGENTS.md`
   by you. An agent's change there is reverted.
 - **A sandbox.** When bubblewrap is available, each call runs with the system read-only, apart

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import Config
-from .util import parse_ts, read_json
+from .util import now, parse_ts, read_json
 
 
 def _numbers(value: str) -> list[int]:
@@ -125,7 +125,9 @@ def cmd_status(config: Config) -> int:
     age = f"{int((time.time() - last['at']) / 60)} min ago" if last.get("at") else "never"
     print(f"device          : {config.device}")
     print(f"configuration   : {config.path or '(defaults)'}")
-    print(f"server          : {config.server_ssh or '(offline: no server configured)'}")
+    fetched = (read_json(config.data_dir / "last-collect.json", {}) or {}).get("at")
+    none = f"(none: a trusted machine fetches the sessions, last time {fetched})" if fetched else "(offline: no server configured)"
+    print(f"server          : {config.server_ssh or none}")
     print(f"sources         : {', '.join(config.list('MEMEX_SOURCES'))}")
     print(f"segments        : {outbox} pending, {sent} sent")
     print(f"last sync       : {age}" + (f" — {last.get('ship')}" if last.get("ship") else ""))
@@ -161,7 +163,16 @@ def cmd_doctor(config: Config) -> int:
             found = config.path_value(key).exists()
             label = f"source {name}: {config.path_value(key)}"
             print(("  ✓ " if found else "  – ") + label + ("" if found else " (no session yet)"))
-    if not config.server_ssh:
+    fetched = parse_ts((read_json(config.data_dir / "last-collect.json", {}) or {}).get("at"))
+    if not config.server_ssh and fetched:
+        # A machine that is not trusted reaches no server: the trusted ones come and fetch its sessions.
+        hours = int((now() - fetched).total_seconds() // 3600)
+        ago = f"{hours} h ago" if hours < 48 else f"{hours // 24} days ago"
+        check(
+            hours < 72, f"no server: a trusted machine fetches the sessions (last time {ago})",
+            "nothing came to fetch them since: check the trusted machine (`memex server status` there)",
+        )
+    elif not config.server_ssh:
         check(False, "server", "MEMEX_SERVER_SSH is empty: segments pile up and never leave")
     else:
         try:
@@ -177,6 +188,21 @@ def cmd_doctor(config: Config) -> int:
         check(state["claude_hooks"] and state["claude_pointer"], "Claude Code wired in", fix)
     if integrate.codex_dir().is_dir():
         check(state["codex_hooks"] and state["codex_pointer"], "Codex wired in", fix)
+    from . import usage
+
+    reach = (
+        ("claude", "Claude Code", "run `memex integrate install`, then look at `/hooks` in a new session"),
+        ("codex", "Codex", "Codex runs a hook only once you approved it, and only asks in a terminal: run `codex` "
+                           "once in a terminal on this machine, accept the hook, then start a new session"),
+    )
+    for agent, label, hint in reach:
+        if not state[f"{agent}_hooks"]:
+            continue
+        seen, got = usage.start_page_reach(config, agent)
+        if not seen:
+            print(f"  – {label}: no recent session in a project that has a page")
+            continue
+        check(got > 0, f"{label}: {got} of its last {seen} session(s) in a known project received the project's page", hint)
     if shutil.which("systemctl"):
         active = subprocess.run(
             ["systemctl", "--user", "is-active", "memex-sync.timer"], capture_output=True, text=True,

@@ -15,7 +15,7 @@ from helpers import ROOT, Sandbox, git, write_pages
 from memex import __version__, cli, frontmatter, i18n
 from memex.agent import Agent, AgentResult
 from memex.pipeline import ITEM_KINDS, RESULT_FILE, Server
-from memex.review import ACTION_KINDS, DIAGNOSIS_KINDS, Reviews
+from memex.review import ACTION_KINDS, DIAGNOSIS_KINDS, RETIRED, Reviews
 from memex.segment import Message, Segment
 from memex.util import now
 
@@ -186,11 +186,14 @@ class Prompts(Sandbox):
             with self.subTest(lang=lang, protocol="curator diagnosis"):
                 shown = example(lang, "curate-diagnose")
                 self.assertEqual(list(shown), ["actions", "questions"])
-                [action], [question] = shown["actions"], shown["questions"]
+                [action, retirement], [question] = shown["actions"], shown["questions"]
                 self.assertEqual(list(action), ["kind", "title", "pages", "reason", "instruction"])
+                # a retirement is written by the code from these fields: it carries no instruction
+                self.assertEqual(list(retirement), ["kind", "title", "pages", "reason", "status", "replaced_by"])
+                self.assertEqual((retirement["kind"], tuple(retirement["status"].split(" | "))), ("retire", RETIRED))
                 self.assertEqual(list(question), ["title", "detail"])
                 kinds = action["kind"].split(" | ")
-                self.assertEqual(set(kinds), DIAGNOSIS_KINDS)
+                self.assertEqual(set(kinds) | {"retire"}, DIAGNOSIS_KINDS)
                 self.assertEqual(ACTION_KINDS - DIAGNOSIS_KINDS, {"link"})       # the link check is the only source of a `link` action
                 self.assertEqual(set(re.findall(r"(?m)^- `(\w+)`", template(lang, "curate-diagnose"))), DIAGNOSIS_KINDS)
                 page = f"{loc.topics}/A/A.md"
@@ -202,8 +205,15 @@ class Prompts(Sandbox):
                 other = f"{loc.topics}/B/B.md"
                 write_pages(server.repo.dir, {other: f"---\ntype: {loc.type('topic')}\n{loc.k_title}: B\n{loc.k_summary}: B.\n---\n\nText.\n"})
                 server.repo.commit_all(server.repo.dir, "another page", "human")
+                old, new = (f"{loc.topics}/A/{loc.decisions}/{name}.md" for name in ("2026-01-01 Old", "2026-02-01 New"))
+                write_pages(server.repo.dir, {record: (
+                    f"---\ntype: {loc.type('decision')}\n{loc.k_title}: R\ndate: {record.split('/')[-1][:10]}\n"
+                    f"{loc.k_status}: {loc.status('active')}\n---\n\nText.\n") for record in (old, new)})
+                server.repo.commit_all(server.repo.dir, "two records", "human")
                 plan = {
-                    "actions": [{**action, "kind": kind, "pages": [page]} for kind in kinds] + [{**action, "kind": "link", "pages": [page]}],
+                    "actions": [{**action, "kind": kind, "pages": [page]} for kind in kinds]
+                    + [{**action, "kind": "link", "pages": [page]}]
+                    + [{**retirement, "pages": [old], "status": "superseded", "replaced_by": new}],
                     "questions": shown["questions"],
                 }
                 found = {**check, "action": {**check["action"], "pages": [other]}}
@@ -220,8 +230,11 @@ class Prompts(Sandbox):
                 # the folder the diagnosis reworks is left out of the link check; a `link` action of the diagnosis is dropped
                 self.assertEqual(roles, ["diagnose", "links"] + ["apply"] * (len(kinds) + 1))
                 [review] = reviews.all()
-                self.assertEqual([a["kind"] for a in review["actions"]], kinds + ["link"])
-                for stored in review["actions"][:-1]:
+                self.assertEqual([a["kind"] for a in review["actions"]], kinds + ["retire", "link"])
+                retired = review["actions"][-2]
+                self.assertEqual([retired[key] for key in ("title", "pages", "reason", "to", "replaced_by", "status", "modified")],
+                                 [retirement["title"], [old], retirement["reason"], "superseded", new, "pending", [old]])
+                for stored in review["actions"][:len(kinds)]:
                     self.assertEqual([stored[key] for key in ("title", "pages", "reason", "instruction")],
                                      [action["title"], [page], action["reason"], action["instruction"]])
                 self.assertEqual([review["actions"][-1][key] for key in ("title", "pages", "reason", "instruction")],

@@ -20,22 +20,26 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import i18n, index
+from . import frontmatter, i18n, index
 from .agent import AgentError, parse_json_reply
 from .decisions import DecisionLog
 from .lint import lint_wiki
 from .merge import merge_page
 from .notify import notify
-from .pages import content_pages, folder_of, is_decision_path, load_wiki
+from .pages import LinkIndex, content_pages, folder_of, is_decision_path, iter_files, load_wiki, parse_page
 from .pipeline import RESULT_FILE, Server
 from .reviewer import APPLY, Reviewer
 from .store import StoreError
-from .util import CommandError, LockBusy, append_line, eprint, file_lock, iso, now, parse_ts, read_json, sha256_text, write_json
+from .util import (
+    CommandError, LockBusy, append_line, atomic_write, eprint, file_lock, iso, now, parse_ts, read_json, sha256_text,
+    write_json,
+)
 from .validate import validate
 from .wikirepo import LandConflict
 
-ACTION_KINDS = {"merge", "condense", "fix", "delete", "move", "link"}
+ACTION_KINDS = {"merge", "condense", "fix", "delete", "move", "link", "retire"}
 DIAGNOSIS_KINDS = ACTION_KINDS - {"link"}  # a `link` action only comes out of the link check
+RETIRED = ("superseded", "abandoned")      # what a `retire` action may turn an active decision record into
 LINK_NEIGHBOURS = 12  # pages listed for each folder whose links are checked
 HELD, SESSION = "held", "session"
 REVIEW_ID = re.compile(r"^[A-Za-z0-9-]{1,80}$")
@@ -143,12 +147,49 @@ class Reviews:
         if not isinstance(raw, dict) or not raw.get("title"):
             return None
         pages = [str(p) for p in raw.get("pages", []) if isinstance(p, str)] if isinstance(raw.get("pages"), list) else []
+        if kind == "retire":
+            # One record, and what it becomes: the code writes it, no instruction is followed.
+            if len(pages) != 1 or not is_decision_path(pages[0]) or raw.get("status") not in RETIRED:
+                return None
+            return {
+                "kind": kind, "title": str(raw["title"])[:200], "pages": pages, "reason": str(raw.get("reason", ""))[:600],
+                "instruction": "", "to": raw["status"], "replaced_by": str(raw.get("replaced_by") or "")[:300],
+            }
         if any(is_decision_path(p) for p in pages):
             return None
         return {
             "kind": kind, "title": str(raw["title"])[:200], "pages": pages[:10],
             "reason": str(raw.get("reason", ""))[:600], "instruction": str(raw.get("instruction", ""))[:1500],
         }
+
+    @staticmethod
+    def retire(root: Path, action: dict) -> str:
+        """Marks an active decision record replaced or dropped: its header changes, never its text.
+
+        Done by the code, from three fields of the proposal. Returns why nothing was done, or nothing.
+        """
+        loc = i18n.current()
+        relative = action["pages"][0]
+        try:
+            text = (root / relative).read_text(encoding="utf-8")
+        except OSError:
+            return "no such decision record"
+        record = parse_page(relative, text)
+        if index.p_status(record) != loc.status("active"):
+            return "this record is not active any more"
+        updates = {loc.k_status: loc.status(action["to"])}
+        if action["to"] == "superseded":
+            other = LinkIndex(list(iter_files(root))).resolve(action.get("replaced_by") or "")
+            if not other or other == relative or not is_decision_path(other):
+                return "what replaces it is not a decision record of the wiki"
+            newer = parse_page(other, (root / other).read_text(encoding="utf-8"))
+            if index.p_status(newer) != loc.status("active"):
+                return "the record said to replace it is not active itself"
+            if str(newer.meta.get(i18n.K_DATE) or "") < str(record.meta.get(i18n.K_DATE) or ""):
+                return "the record said to replace it is older"
+            updates[loc.k_superseded_by] = f"[[{other[:-3]}]]"
+        atomic_write(root / relative, frontmatter.set_keys(text, updates))
+        return ""
 
     @staticmethod
     def folders(pages: dict) -> list[str]:
@@ -345,8 +386,13 @@ class Reviews:
             base = repo.head("HEAD", cwd=path)
             entry = {**action, "n": number, "commit": "", "status": "failed", "summary": ""}
             try:
-                still_long = ""
+                still_long, skipped = "", ""
                 for attempt in (1, 2):
+                    if action["kind"] == "retire":          # no model here: the code changes the header itself
+                        skipped = self.retire(path, action)
+                        result = {"summary": skipped or f"Marked {action['to']}; the text of the record is unchanged."}
+                        verdict = validate(repo, path, base, "curator", today, config.int("MEMEX_MAX_PAGE_CHARS"), status_only=True)
+                        break
                     apply_prompt = server.prompt(
                         "curate-apply", conventions=server.conventions(path),
                         action=json.dumps(action, ensure_ascii=False, indent=2),
@@ -379,7 +425,7 @@ class Reviews:
                         "modified": sorted(verdict.touched), "deleted": sorted(verdict.deleted),
                     })
                 else:
-                    entry["summary"] = "; ".join(verdict.errors)[:300] or "no change needed"
+                    entry["summary"] = "; ".join(verdict.errors)[:300] or skipped or "no change needed"
             except AgentError as exc:
                 entry["summary"] = str(exc)[:300]
             if entry["status"] != PENDING:
@@ -516,6 +562,9 @@ class Reviews:
                 lines.append(f"   Why: {action['reason']}")
             if action.get("deleted"):
                 lines.append(f"   Pages deleted: {', '.join(action['deleted'])}")
+            if action.get("kind") == "retire":
+                by = f", replaced by {action['replaced_by']}" if action.get("to") == "superseded" else ""
+                lines.append(f"   Decision record: {action['pages'][0]} becomes {action.get('to')}{by}")
             verdict = action.get("verdict")
             if verdict:
                 said = "would apply it" if verdict["decision"] == APPLY else "leaves it to you"
