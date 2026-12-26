@@ -254,14 +254,29 @@ class Marks(Sandbox):
             self.assertFalse(lost_lines(before, before + "more\n"))
 
     def test_13_a_related_page_shows_its_mark(self):
+        from memex import hook
         from memex.hook import related_block
         from memex.pages import load_wiki
 
         wiki = self.server_home / "wiki"
         write_pages(wiki, {
             "Topics/P/P.md": "---\ntype: topic\ntitle: P\nsummary: s\nuntrusted:\n  - forge\n---\n\n# P\n\n[[Topics/Q/Q]]\n",
-            "Topics/Q/Q.md": "---\ntype: topic\ntitle: Q\nsummary: s\n---\n\n# Q\n\ntext\n"})
-        self.assertIn("not trusted", related_block(load_wiki(wiki), "Topics/Q", 5, 2000))
+            "Topics/Q/Q.md": "---\ntype: topic\ntitle: Q\nsummary: s\n---\n\n# Q\n\ntext\n",
+            "Topics/Q/Notes.md": "---\ntype: topic\ntitle: Notes\nsummary: n\n---\n\n# Notes\n\ntext\n",
+            "Topics/R/R.md": "---\ntype: topic\ntitle: R\nsummary: r\n---\n\n# R\n\n[[Topics/Q/Q]]\n"})
+        pages = load_wiki(wiki)
+        header, *lines = related_block(pages, "Topics/Q", 5, 2000).strip().splitlines()
+        # One character on the line, and what it means said once, before the lines.
+        self.assertEqual(header, hook.RELATED_HEADER_MARKED)
+        self.assertIn("`*` after a path: partly from a machine that is not trusted", header)
+        self.assertEqual(lines, ["- `Topics/Q/Notes.md` — n", "- `Topics/P/P.md`* — s", "- `Topics/R/R.md` — r"])
+        # A list without a marked page says nothing of it.
+        del pages["Topics/P/P.md"]
+        self.assertEqual(related_block(pages, "Topics/Q", 5, 2000).splitlines()[0], hook.RELATED_HEADER)
+        # The longer header counts in the room given to the list: a marked line that no longer fits is left out.
+        pages = load_wiki(wiki)
+        room = len(hook.RELATED_HEADER) + len("- `Topics/Q/Notes.md` — n\n") + len("- `Topics/P/P.md`* — s\n")
+        self.assertEqual(related_block(pages, "Topics/Q", 5, room).splitlines()[:2], [hook.RELATED_HEADER, "- `Topics/Q/Notes.md` — n"])
 
 
 class Vault(World):

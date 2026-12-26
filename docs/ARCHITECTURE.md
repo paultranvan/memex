@@ -361,7 +361,8 @@ A machine exposed to the internet may feed the wiki without being able to reach 
    clear answer, a failure: the change waits for you, like a review (`memex server review show`), and
    nothing of it appears, not even in the journal.
 4. The pages it touched carry `untrusted:` in their header. The mark stays, and follows the text when
-   the curator moves it. A session that starts on such a page is told so.
+   the curator moves it. A session that starts on such a page is told so, and in the list of related
+   pages under it each such page carries `*` after its path, explained once in the line above the list.
 5. In return the machine receives a plain copy of the pages for its own agents: neither the history,
    nor the ledger, nor the journal, nor the reviews. It can therefore read the whole wiki.
 
@@ -740,6 +741,13 @@ The reviewer never applies it (D46): it compares words, and here no word changes
 *Ruled out:* letting the curator's model edit the header (one more thing to check on a diff, for
 two fields); retiring by age or by similar titles without a model (an old decision is not a dead
 one). The `retire` prompt has not run with a real model.
+
+**D56 — In the list of related pages, the mark of an untrusted machine is one character** (2026-12-26).
+*Why:* on a machine that is itself not trusted, most pages of its projects carry the mark: six lines
+of eight repeated the same forty characters before the summary. Each marked line now carries `*`
+after its path, and the line above the list says once what it means, only when a page of the list
+is marked. The warning at the top of a marked living page and the header of each page are unchanged
+(D50). *Ruled out:* dropping the mark from the list (the agent would open a page without knowing).
 
 ## 10. What is verified and what is not
 

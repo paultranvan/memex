@@ -53,28 +53,39 @@ RELATED_HEADER = (
     "Related pages, this project's own first, then elsewhere in the wiki "
     "(not loaded: read the ones this session needs):"
 )
+# The same, when a page of the list is marked: the mark is one character a line, explained once and before the lines.
+RELATED_HEADER_MARKED = (
+    "Related pages, this project's own first, then elsewhere in the wiki "
+    "(not loaded: read the ones this session needs; `*` after a path: "
+    "partly from a machine that is not trusted, check before relying on it):"
+)
 RELATED_SUMMARY = 160  # characters kept of each summary
 
 
 def related_block(pages: dict[str, Page], folder: str, count: int, budget: int) -> str:
     """One line per page worth pointing to (`index.session_pages`): its path and its summary. The pages are not loaded."""
     found = index.session_pages(pages, folder)
-    lines, size = [], len(RELATED_HEADER)
+    lines, header = [], RELATED_HEADER
+    size = len(header)
     for page in found[:max(count, 0)]:
         text = page.summary or page.title
         if len(text) > RELATED_SUMMARY:
             text = text[:RELATED_SUMMARY].rsplit(" ", 1)[0] + "…"
-        marked = " (partly from a machine that is not trusted)" if frontmatter.as_list(page.meta.get(i18n.K_UNTRUSTED)) else ""
-        line = f"- `{page.path}`{marked} — {text}"
-        if size + len(line) + 1 > budget:
+        marked = bool(frontmatter.as_list(page.meta.get(i18n.K_UNTRUSTED)))
+        line = f"- `{page.path}`{'*' if marked else ''} — {text}"
+        # The first marked line brings the longer header with it.
+        legend = len(RELATED_HEADER_MARKED) - len(header) if marked else 0
+        if size + legend + len(line) + 1 > budget:
             break
         lines.append(line)
-        size += len(line) + 1
+        size += legend + len(line) + 1
+        if marked:
+            header = RELATED_HEADER_MARKED
     if not lines:
         return ""
     if len(found) > len(lines):
         lines.append(f"- … and {len(found) - len(lines)} more: search the wiki for links to `{folder}`")
-    return "\n".join([RELATED_HEADER, *lines]) + "\n\n"
+    return "\n".join([header, *lines]) + "\n\n"
 
 
 def project_folder(config: Config, cwd: str, resolver: ProjectResolver | None = None) -> str:
