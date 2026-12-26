@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import frontmatter, i18n, index
+from . import frontmatter, i18n, index, reviewview
 from .agent import AgentError, parse_json_reply
 from .decisions import DecisionLog
 from .lint import lint_wiki
@@ -466,7 +466,7 @@ class Reviews:
         if warnings:
             subject += f", {len(left_out) + len(failed)} folder(s) left unchecked"
         notify(config, subject, self.format(review))
-        print(self.format(review))
+        print(self.show(review))
         return 0
 
     # ── the reviewer ──────────────────────────────────────────────────────
@@ -552,35 +552,81 @@ class Reviews:
         return created.timestamp() + self.config.int("MEMEX_REVIEW_TTL_DAYS") * 86400 - time.time()
 
     def format(self, review: dict) -> str:
-        lines = [f"Review {review['id']} — {review.get('status')}"]
+        """The review as a notification shows it: plain text, sorted by what it asks of you."""
+        return reviewview.render(review, self.stats(review), expires_in=self.time_left(review))
+
+    def show(self, review: dict, color: Optional[bool] = None) -> str:
+        """The review for a terminal: colours when it is one, wrapped to its width, with the commands to answer."""
+        color = reviewview.use_color() if color is None else color
+        return reviewview.render(
+            review, self.stats(review), color=color, width=reviewview.terminal_width(), terminal=True,
+            expires_in=self.time_left(review),
+        )
+
+    def _commit_of(self, action: dict) -> str:
+        """Where the action's change can be read: on `main` once it landed, on the review branch before."""
+        return action.get("landed") or action.get("commit") or ""
+
+    def stats(self, review: dict) -> dict[int, dict]:
+        """For each action, what its commit changes: page sizes against their limit, lines added and removed.
+
+        Read from git, never from what the curator said. An action whose commit is gone shows no figures."""
+        stats: dict[int, dict] = {}
+        try:
+            living = index.living_pages(content_pages(load_wiki(self.repo.dir)))
+        except (OSError, ValueError):
+            living = set()
         for action in review.get("actions", []):
-            if action.get("status") == "failed":
+            commit = self._commit_of(action)
+            if action.get("status") == "failed" or not commit:
                 continue
-            mark = {PENDING: "", DONE: " ✓", REJECTED: " ✗"}.get(action.get("status"), "")
-            lines.append(f"\n{action['n']}. [{action['kind']}] {action['title']}{mark}")
-            if action.get("reason"):
-                lines.append(f"   Why: {action['reason']}")
-            if action.get("deleted"):
-                lines.append(f"   Pages deleted: {', '.join(action['deleted'])}")
-            if action.get("kind") == "retire":
-                by = f", replaced by {action['replaced_by']}" if action.get("to") == "superseded" else ""
-                lines.append(f"   Decision record: {action['pages'][0]} becomes {action.get('to')}{by}")
-            verdict = action.get("verdict")
-            if verdict:
-                said = "would apply it" if verdict["decision"] == APPLY else "leaves it to you"
-                if action.get("status") != PENDING:
-                    said = "applied it" if action.get("by") == "reviewer" else said
-                lines.append(f"   Reviewer: {said} — {verdict['why']}")
-        for question in review.get("questions", []):
-            lines.append(f"\n? To decide: {question['title']}\n   {question.get('detail', '')}")
-        if review.get("links"):
-            lines.append("\nLinks checked:")
-            lines.extend(f"   {item['folder']} — {item['finding']}" for item in review["links"])
-        lines.extend(f"\n⚠ {warning}" for warning in review.get("warnings", []))
-        if review.get("status") == PENDING:
-            lines.append('\nAnswer "ok", "ok except 2" or "no".')
-        # Titles and reasons may come from elsewhere: nothing in them may steer a terminal.
-        return "\n".join("".join(c if c.isprintable() else " " for c in line) for text in lines for line in text.split("\n"))
+            deleted = set(action.get("deleted", []))
+            paths = [p for p in action.get("modified") or action.get("pages", []) if p not in deleted]
+            stat: dict = {}
+            try:
+                if action.get("kind") not in ("retire", "link"):     # a header, a link: the size says nothing
+                    for path in paths:
+                        after = self.repo.show(commit, path)
+                        if after is None:
+                            continue
+                        before = self.repo.show(f"{commit}^", path)
+                        limit = self.config.int("MEMEX_LIVING_PAGE_CHARS" if path in living else "MEMEX_MAX_PAGE_CHARS")
+                        stat.setdefault("sizes", []).append((
+                            path, None if before is None else len(parse_page(path, before).body),
+                            len(parse_page(path, after).body), limit,
+                        ))
+                plus = minus = 0
+                touched = paths + sorted(deleted)
+                numstat = self.repo.git("diff", "--numstat", f"{commit}^", commit, "--", *touched, check=False) if touched else ""
+                for line in numstat.splitlines():
+                    added, removed, _ = (line.split("\t", 2) + ["", ""])[:3]
+                    if added.isdigit() and removed.isdigit():
+                        plus, minus = plus + int(added), minus + int(removed)
+                if plus or minus:
+                    stat["lines"] = (plus, minus)
+            except (CommandError, OSError, ValueError):
+                continue
+            if stat:
+                stats[action["n"]] = stat
+        return stats
+
+    def diff(self, review: dict, number: int, color: bool) -> str:
+        """What one action changes, word by word. Only the pages it touches: not the index or the log."""
+        action = next((a for a in review.get("actions", []) if a.get("n") == number), None)
+        if not action or action.get("status") == "failed":
+            return f"No action {number} in review {review['id']}."
+        commit = self._commit_of(action)
+        touched = list(action.get("modified") or action.get("pages", [])) + list(action.get("deleted", []))
+        try:
+            text = self.repo.git_raw(
+                "diff", "--no-color", "--no-ext-diff", "--word-diff=porcelain", "--unified=2", f"{commit}^", commit,
+                "--", *touched,
+            ) if commit and touched else ""
+        except CommandError:
+            return f"The change of action {number} is no longer in the repository."
+        if not text.strip():
+            return f"Action {number} changes no page."
+        return reviewview.render_diff(text, color)
 
     def _both(self, path: Path, commit: str) -> bool:
         """The same page changed on both sides: keeps the lines of both, when git can."""

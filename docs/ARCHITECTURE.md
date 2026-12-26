@@ -749,6 +749,19 @@ after its path, and the line above the list says once what it means, only when a
 is marked. The warning at the top of a marked living page and the header of each page are unchanged
 (D50). *Ruled out:* dropping the mark from the list (the agent would open a page without knowing).
 
+**D57 — A review reads by what it asks of you, with figures read from git** (2026-12-26).
+*Why:* the review listed its actions in the curator's order, the ones waiting for the person mixed
+with those the reviewer would apply or had applied, and showed an intention (a title, a reason) and
+not its effect (D46). It is now sorted: what you decide (with the questions), what the reviewer
+would apply, what is settled. Each action shows what its commit changes, read by the code and not
+taken from the curator: each page's size before and after against its limit, the pages deleted, the
+lines added and removed; `memex server review show --diff N` shows the change word by word. In a
+terminal it has colours, a size bar, text wrapped to the width and the commands to answer; a
+notification gets the same content as plain text with its short answers. Every text that comes from
+a model or a page is cleaned of control characters before any colour is added, the diff included:
+git's own colours are never used. *Ruled out:* `rich` (D4); writing the review as a page of the
+vault (one more file to keep in step, for what a terminal shows).
+
 ## 10. What is verified and what is not
 
 **2026-11-25** (several machines, reviewer, untrusted sessions):

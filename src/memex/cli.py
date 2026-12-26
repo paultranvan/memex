@@ -18,6 +18,18 @@ def _numbers(value: str) -> list[int]:
     return [int(part) for part in value.replace(" ", "").split(",") if part.isdigit()]
 
 
+def _page(text: str) -> None:
+    """Long text through `less` in a terminal. The text is already cleaned: its only escapes are memex's own colours."""
+    less = shutil.which("less") if sys.stdout.isatty() else None
+    if less:
+        try:
+            subprocess.run([less, "-RFX"], input=text + "\n", encoding="utf-8", check=False)
+            return
+        except OSError:
+            pass
+    print(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="memex", description="A knowledge base fed by agent sessions.")
     parser.add_argument("--config", help="configuration file (default: ~/.config/memex/memex.env)")
@@ -88,6 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--id", default="")
     p.add_argument("--only", default="", help="apply only these actions: 1,3")
     p.add_argument("--except", dest="skip", default="", help="apply all but these: 2")
+    p.add_argument("--diff", type=int, default=0, metavar="N", help="with show: what action N changes, word by word")
     p = ssub.add_parser("restore", help="bring back a deleted page or an older version")
     p.add_argument("path")
     p.add_argument("--rev", default="")
@@ -271,10 +284,15 @@ def _cmd_server(config: Config, args: argparse.Namespace) -> int:
                 print(f"{review['id']}  {review.get('status')}  {len(review.get('actions', []))} action(s)")
             return 0
         if args.action == "show":
+            from . import reviewview
+
             review = reviews.get(args.id)
-            print(reviews.format(review) if review else "No pending review.")
+            if args.diff:
+                _page(reviews.diff(review, args.diff, reviewview.use_color()) if review else "No pending review.")
+                return 0
+            print(reviews.show(review) if review else "No pending review.")
             for item in reviews.held() if not args.id else []:
-                print(f"\nHeld: {item['id']} — {reviews.format({**item, 'status': 'held'}).splitlines()[2]}")
+                print(f"\nHeld: {item['id']} — {reviewview.headline(item)}")
                 print(f"  memex server review show --id {item['id']}")
             return 0
         if args.action == "examine":          # the reviewer's verdicts, without applying anything
@@ -283,7 +301,7 @@ def _cmd_server(config: Config, args: argparse.Namespace) -> int:
                 print("No pending review.")
                 return 0
             with file_lock(server.lock_path, wait=True):
-                print(reviews.format(reviews.examine(review, save=False)))
+                print(reviews.show(reviews.examine(review, save=False)))
             return 0
         if args.action == "reject":
             print(reviews.decide(args.id, reject_all=True))

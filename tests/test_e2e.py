@@ -533,11 +533,25 @@ class EndToEnd(Sandbox):
         self.assertEqual(self.state("curator.json")["links_due"], ["Topics/Duplicate", "Topics/Long"])
         self.assertEqual(Server(self.config).status()["pending_review"], [review["id"]])
         shown = reviews.format(review)
-        self.assertIn(f"Review {review['id']} — pending", shown)
-        self.assertIn("1. [delete] Delete Duplicate.md\n   Why: Page entirely covered elsewhere.\n   Pages deleted: Topics/Duplicate/Duplicate.md", shown)
+        self.assertIn(f"Review {review['id']} — pending · expires in 9 day(s)\n3 to decide\n", shown)
+        self.assertIn(
+            "1. [delete] Delete Duplicate.md\n   Pages deleted: Topics/Duplicate/Duplicate.md\n   Lines: +0 −7\n"
+            "   Why: Page entirely covered elsewhere.", shown)
+        # the figures come from the commit, not from what the curator said
+        self.assertIn("   Topics/Long/Long: 30 → 18 characters (limit 5,000)\n   Lines: +3 −2\n", shown)
         self.assertIn("? To decide: Manual or scripted deployment?", shown)
-        self.assertIn("\nLinks checked:\n   Projects/Solitaire — nothing to change\n", shown)
-        self.assertIn('Answer "ok", "ok except 2" or "no".', shown)
+        self.assertIn("\nLinks checked · 1 folder(s):\n   Projects/Solitaire — nothing to change\n", shown)
+        self.assertTrue(shown.endswith('\n\nAnswer "ok", "ok except 2" or "no".'))
+        self.assertNotIn("\033", shown)                   # a notification gets no colour
+        diff = reviews.diff(review, 2, color=False)
+        self.assertTrue(diff.startswith("━━ Topics/Long/Long.md\n@@ "), diff)
+        self.assertIn("[-", diff)
+        self.assertIn("{+", diff)
+        self.assertIn("\033[32m", reviews.diff(review, 2, color=True))
+        self.assertEqual(reviews.diff(review, 9, color=False), f"No action 9 in review {review['id']}.")
+        terminal = reviews.show(review, color=False)
+        self.assertIn("$ memex server review approve --except 1", terminal)
+        self.assertIn("$ memex server review show --diff 1", terminal)
         # nothing has changed as long as you have not answered
         self.assertTrue((self.server_home / "wiki/Topics/Duplicate/Duplicate.md").exists())
         self.assertTrue((self.vault / "Topics/Duplicate/Duplicate.md").exists())
