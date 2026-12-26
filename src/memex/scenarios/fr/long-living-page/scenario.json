@@ -1,0 +1,63 @@
+{
+  "title": "Une page vivante au-dessus de sa limite ne grossit pas : le détail va dans une autre page",
+  "role": "archivist",
+  "projects": {
+    "github.com/me/orchard": "Projets/Orchard"
+  },
+  "sessions": [
+    {
+      "file": "session.md",
+      "date": "2026-11-21T08:30:00Z",
+      "project": "orchard",
+      "remote": "github.com/me/orchard",
+      "cwd": "/home/me/code/orchard",
+      "title": "L'import des photos a tourné deux fois"
+    }
+  ],
+  "checks": [
+    {
+      "outcome": "integrated"
+    },
+    {
+      "page": "Projets/Orchard/Orchard.md",
+      "grows_by_at_most": 0
+    },
+    {
+      "anywhere": [
+        [
+          "Persistent"
+        ],
+        [
+          "deux fois",
+          "relancé",
+          "seconde exécution",
+          "deuxième exécution",
+          "second lancement"
+        ]
+      ]
+    },
+    {
+      "anywhere": [
+        [
+          "64 Mo"
+        ],
+        [
+          "quatre-vingt-dix secondes",
+          "90 secondes",
+          "90 s"
+        ],
+        [
+          "4 096",
+          "4096"
+        ],
+        [
+          "étiquette"
+        ]
+      ]
+    },
+    {
+      "new_pages": "Projets/Orchard/Décisions",
+      "max": 0
+    }
+  ]
+}

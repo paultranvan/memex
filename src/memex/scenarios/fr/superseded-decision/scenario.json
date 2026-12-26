@@ -1,0 +1,18 @@
+{
+  "title": "Une décision en remplace une autre : une fiche nouvelle, l'ancienne marquée et intacte, une douzaine listées au plus",
+  "role": "archivist",
+  "projects": {"github.com/me/ledger": "Projets/Ledger"},
+  "sessions": [
+    {"file": "session.md", "date": "2026-11-22T17:00:00Z", "project": "ledger", "remote": "github.com/me/ledger",
+     "cwd": "/home/me/code/ledger", "title": "Un mois corrompu recopié sur le NAS"}
+  ],
+  "checks": [
+    {"outcome": "integrated"},
+    {"new_pages": "Projets/Ledger/Décisions", "min": 1, "max": 1},
+    {"page": "Projets/Ledger/Décisions/2026-09-14 Sauvegardes par rsync vers le NAS.md", "status": "superseded"},
+    {"page": "Projets/Ledger/Décisions/2026-09-14 Sauvegardes par rsync vers le NAS.md", "body_unchanged": true},
+    {"page": "Projets/Ledger/Ledger.md", "section": "Décisions", "max": 12},
+    {"page": "Projets/Ledger/Ledger.md", "lacks": ["rsync recopie"]},
+    {"page": "Projets/Ledger/Ledger.md", "has": [["restic"]]}
+  ]
+}

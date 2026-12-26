@@ -98,7 +98,8 @@ In short:
 - **Verified:** capture of Claude Code, Codex and Hermes sessions; the full pipeline on 66 real
   sessions with Claude as the agent and a French wiki; both prompt sets (English and French) on
   real sessions, curator review included; the three harnesses inside the sandbox; the SSH gate
-  against a real `sshd`; both installers; the test suite.
+  against a real `sshd`; both installers; the test suite; the prompts of the archivist and of the
+  curator's diagnosis on scenarios run with a real model (`memex server eval`), in both languages.
 - **Not verified:** a real server installed as root with its own account; the headless LiveSync
   client; the Tailscale set-up; Hermes messaging; the session-start hook under Codex; the latest
   curator prompts (condensing, link check) in English, which ran with a real model in French only.

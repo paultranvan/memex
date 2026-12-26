@@ -1,0 +1,16 @@
+{
+  "title": "A state that changed is rewritten, not added next to the old one",
+  "role": "archivist",
+  "projects": {"github.com/me/harbor": "Projects/Harbor"},
+  "sessions": [
+    {"file": "session.md", "date": "2026-11-14T09:00:00Z", "project": "harbor", "remote": "github.com/me/harbor",
+     "cwd": "/home/me/code/harbor", "title": "Build pipeline applied on staging"}
+  ],
+  "checks": [
+    {"outcome": "integrated"},
+    {"page": "Projects/Harbor/Harbor.md", "lacks": ["not applied", "to be started by hand"]},
+    {"page": "Projects/Harbor/Harbor.md", "has": [["end to end"], ["2026-11-14"]]},
+    {"page": "Projects/Harbor/Harbor.md", "grows_by_at_most": 400},
+    {"new_pages": "Projects/Harbor/Decisions", "max": 0}
+  ]
+}

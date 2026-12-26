@@ -95,6 +95,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true")
     p = ssub.add_parser("curate", help="run the curator (proposes a review)")
     p.add_argument("--force", action="store_true")
+    p = ssub.add_parser("eval", help="try the prompts with the real agent, on scenarios and a throw-away wiki")
+    p.add_argument("scenarios", nargs="*", help="the scenarios to run (default: all)")
+    p.add_argument("--lang", default="", help="language of the scenarios and of their wiki (default: the wiki's)")
+    p.add_argument("--runs", type=int, default=1, help="how many times each scenario is run (a model does not answer twice alike)")
+    p.add_argument("--keep", default="", help="folder where to keep what each scenario produced")
+    p.add_argument("--list", action="store_true", help="list the scenarios and stop")
+    p.add_argument("--json", action="store_true")
     p = ssub.add_parser("review", help="show, approve or reject the curator's review")
     p.add_argument("action", nargs="?", default="show", choices=["show", "approve", "reject", "list", "examine"])
     p.add_argument("--id", default="")
@@ -242,14 +249,45 @@ def cmd_server(config: Config, args: argparse.Namespace) -> int:
         return 1
 
 
+def _cmd_eval(config: Config, args: argparse.Namespace) -> int:
+    from . import evals, i18n
+    from .agent import Agent
+
+    lang = args.lang or i18n.detect(config.wiki_repo, config.get("MEMEX_LANG"))
+    known = evals.available(lang)
+    if args.list:
+        for name in known:
+            print(f"{name} — {read_json(evals.SCENARIOS / lang / name / 'scenario.json', {}).get('title', '')}")
+        return 0
+    unknown = [name for name in args.scenarios if name not in known]
+    if unknown or not known:
+        print(f"memex: no such scenario in `{lang}`: {', '.join(unknown) or '(none at all)'}. `memex server eval --list` names them.",
+              file=sys.stderr)
+        return 2
+    names = args.scenarios or known
+    runs = max(args.runs, 1)
+    agent = Agent(config).name + (f" ({config.get('MEMEX_AGENT_MODEL')})" if config.get("MEMEX_AGENT_MODEL") else "")
+    say = None if args.json else (lambda text: print(text, file=sys.stderr, flush=True))
+    results = evals.run(config, lang, names, runs, Path(args.keep).expanduser() if args.keep else None, say)
+    if args.json:
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+    else:
+        print(evals.report(results, agent, lang, runs))
+        if args.keep:
+            print(f"What each scenario produced is in {args.keep}.")
+    return 0 if evals.ok(results) else 1
+
+
 def _cmd_server(config: Config, args: argparse.Namespace) -> int:
     from . import serverops
     from .lint import lint_wiki, summary
     from .pipeline import Server
     from .review import Reviews, restore, undo
 
-    server = Server(config)
     command = args.server_command
+    if command == "eval":
+        return _cmd_eval(config, args)
+    server = Server(config)
     if command == "init":
         print("Wiki created." if server.init() else "Wiki already in place.")
         return 0
