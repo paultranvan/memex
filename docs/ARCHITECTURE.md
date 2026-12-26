@@ -729,7 +729,8 @@ archivist condense a whole page unattended (nothing would check what it dropped)
 more cleverly in the hook (it hides the growth instead of stopping it).
 The prompts change with it: a choice about one screen, one name or one setting is no longer a
 decision record but a line in the page of its theme. On the author's wiki, 185 records in five
-weeks, 179 of them active, many of that kind. These prompt changes have not run with a real model.
+weeks, 179 of them active, many of that kind. These prompt changes had not run with a real model
+when they were written; they have since (D59).
 
 **D55 — The curator may propose to retire a decision record; the code writes it, the person decides** (2026-12-25).
 *Why:* a record only left the active ones when the archivist, filing a new decision, noticed the
@@ -741,7 +742,7 @@ and is not older, then sets `status` and `superseded_by`; the text of a record s
 The reviewer never applies it (D46): it compares words, and here no word changes.
 *Ruled out:* letting the curator's model edit the header (one more thing to check on a diff, for
 two fields); retiring by age or by similar titles without a model (an old decision is not a dead
-one). The `retire` prompt has not run with a real model.
+one). The `retire` prompt had not run with a real model when it was written; it has since (D59).
 
 **D56 — In the list of related pages, the mark of an untrusted machine is one character** (2026-12-26).
 *Why:* on a machine that is itself not trusted, most pages of its projects carry the mark: six lines
@@ -776,7 +777,53 @@ that never had the page would never get it); remembering what each session recei
 our own (the transcript already says it). *The price:* a session resumed days later keeps the page
 of the day it started; the file is one read away.
 
+**D59 — The prompts are tried with the real agent, on scenarios checked without a model** (2026-12-26).
+*Why:* the tests replace the agent with a script: they say that the code holds, not that a prompt
+is followed, and three changes of prompt had been written in a week without ever meeting a model.
+`memex server eval` runs each scenario (a small wiki and a session, or a wiki alone for the curator)
+through the real pipeline on a throw-away server, with the agent the machine is set up with, and
+checks the result by rules: a page that must not grow, a sentence that must be gone, a record that
+must not be created, a retirement the code can write. It reads and writes nothing of the real wiki,
+reaches no other machine and sends no notification. Six scenarios come with memex, each in English
+and in French. *Ruled out:* scoring the result with a second model (a judgement to check in turn,
+where a rule says the same thing every time); replaying real sessions (they are the person's, and
+the repository is public); running it with the tests (it costs a model and does not answer twice
+alike: `--runs` counts each check over several runs).
+
+**D60 — The fix of a problem, a postponement and a choice not to change are not decisions** (2026-12-26).
+*Amends D54.* The first runs of D59, with the prompts as they were: for a session that diagnosed one
+problem and fixed it, two or three decision records (the two fixes, and the option kept as it was);
+for a session that ended on “not on prod yet, let us watch it for a week”, one record for the wait.
+In each of the seven runs, in both languages. The rule of D54 named small choices (a colour, a name, a setting) and
+the model followed it; these three other shapes went through. The extraction now names them and
+says where each goes (with its `problem`, as a `state`, as a `dead_end` at most), and the archivist
+is told the same in case one still arrives as a `decision`. After the change: no such record in
+eight runs in English and two in French, and still exactly one record for the session that holds a
+real decision (four runs). *Ruled out:* a limit on the number of decisions per session in the code (a session can
+hold two real ones); deciding by the title.
+
 ## 10. What is verified and what is not
+
+**2026-12-26** (`memex server eval`, D59), with Claude Code as the agent (`claude -p`, its default
+model on that machine, `claude-opus-5-5`), in the sandbox:
+
+- The six scenarios in French once, and in English between one and six times each.
+- A living page over its limit (D54): the page came out shorter than it went in every time (in
+  English 5,342 characters of text to between 4,844 and 5,316, six runs; in French 5,961 to 5,750,
+  5,849 and 5,916), with a second attempt asked by the guardrail in four runs of nine, and the facts
+  looked for were still in the wiki, in the living page or in a supplementary one. It stayed over
+  its limit of 5,000 in all runs but one: not growing is what D54 asks, not shrinking.
+- A state that changed: the two stale lines of the living page were rewritten in every run, none
+  left beside the new one. On a page of 2,000 characters; not tried on a page three times its limit.
+- A decision that replaces another: one new record, the old one marked and its text untouched, the
+  living page still listing twelve, in both languages.
+- The curator's `retire` (D55): in both languages it proposed the two records that no longer held
+  (one superseded, with the right replacement; one abandoned), not the two that did, and the code
+  accepted both.
+- What is not a decision (D60): before and after figures are in that decision.
+- **Not verified**: the same with the agent of the author's server, if it is another model; a
+  scenario for the weaver and for the curator's other actions; whether the scenarios, written for
+  this purpose, are as hard as real sessions.
 
 **2026-11-25** (several machines, reviewer, untrusted sessions):
 
@@ -832,8 +879,8 @@ of the day it started; the file is one read away.
   inside the systemd unit**. `memex server status` says whether it is active.
 - The headless LiveSync client, Tailscale, Hermes's messaging gateway and its skill.
 - The full pipeline with Codex as the writer (only its individual calls were).
-- The English versions of the prompts changed or added on 2026-11-18 (`integrate`, `curate-diagnose`,
-  `curate-apply`, `curate-links`) with a real model: they have only run against the fake agent.
+- The English versions of `curate-apply` and `curate-links` with a real model: they have only run
+  against the fake agent (`integrate` and `curate-diagnose` have, see 2026-12-26 above).
 - The injection of the `SessionStart` hook in Codex, beyond what the transcripts show: on the author's
   computer Codex sessions carry the page; on a machine where Codex is only started by a cockpit the
   hook had never been approved and none of 27 sessions received it (D53).
